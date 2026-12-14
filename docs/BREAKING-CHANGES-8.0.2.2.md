@@ -1,6 +1,6 @@
 # Breaking changes in nanocct 8.0.2.2
 
-nanocct 8.0.2.2 binds out-parameters that OCCT also reads as in/out parameters (Binding-Rules R-INOUT). This changes the Python signature of 330 members in 84 packages: 502 parameters of 346 C++ overloads, 276 of them handles. Each member is listed below, with its signature in 8.0.2.1 (**B:**) and in 8.0.2.2 (**A:**).
+nanocct 8.0.2.2 binds out-parameters that OCCT also reads as in/out parameters (Binding-Rules R-INOUT). This changes the Python signature of 324 members in 83 packages: 492 parameters of 340 C++ overloads, 275 of them handles. Each member is listed below, with its signature in 8.0.2.1 (**B:**) and in 8.0.2.2 (**A:**).
 
 ## What changed
 
@@ -25,6 +25,15 @@ Pass the value OCCT should start from at the parameter's position, for example:
 - the object to update, or `None` to have one created: `driver.Update(label, None)`, `app.Open(stream, None)`, `PCDM_ReadWriter.FileFormat_s(stream, None)`.
 
 To get exactly what 8.0.2.1 passed, use `0`, `0.0`, `False`, `None`, or for an enum its zero value. A member that uses the handle's object needs an object. With `None` it dereferences a null handle and the interpreter crashes, in 8.0.2.2 as in every call in 8.0.2.1, because nanocct adds no null check of its own (R-NULL). For example, `VrmlAPI_Writer().SetEmissiveColorToMaterial(None, colors)` ends in a segmentation fault, while with a `Vrml_Material` it returns that object, updated.
+
+## Members no longer bound
+
+36 members that took an object Python could never make are not bound any more. Nothing could call them in 8.0.2.1: their class had no constructor Python could use and no member handed one out. The four classes are in `overrides.toml [skip] classes`, and R-UNBOUND-TYPE leaves the members out:
+
+- `VrmlData_InBuffer`, the VRML parser's cursor (its constructor takes the stream it keeps): the 29 `VrmlData` members taking it, such as each node's `Read`, `ReadNode`, `VrmlData_Scene.ReadLine_s`. A VRML file is read by `VrmlData_Scene.Read(stream)`.
+- `RWGltf_GltfOStreamWriter`, the JSON writer of `RWGltf_CafWriter` (its constructor takes the stream it keeps): `RWGltf_GltfMaterialMap.AddImages`, `AddMaterial(writer, …)`, `AddTextures`, `FlushGlbBufferViews`, `FlushGlbImages`. `RWGltf_CafWriter.Perform` writes the materials. `RWGltf_GltfMaterialMap.AddMaterial(style)` now reaches the inherited `RWMesh_MaterialMap.AddMaterial`, for which OCCT raises `Standard_ProgramError` without a JSON writer.
+- `StepData_EnumTool` (its one constructor has 40 parameters, more than a binding takes): `StepData_StepReaderData.ReadEnum`.
+- `HLRBRep_ThePolygon2dOfTheIntPCurvePCurveOfCInter` (its constructor takes a reference to a pointer): the `HLRBRep_ExactIntersectionPointOfTheIntPCurvePCurveOfCInter.Perform` overload taking two of them.
 
 ## How this list was made
 
@@ -433,11 +442,6 @@ B and A are nanobind's signature lines of the installed 8.0.2.1 and 8.0.2.2 whee
 
 - B: `UpdateMinMax(self) -> tuple[float, list[float], list[float]]`
 - A: `UpdateMinMax(self, TotMin: collections.abc.Sequence[float], TotMax: collections.abc.Sequence[float]) -> tuple[float, list[float], list[float]]`
-
-#### HLRBRep_ExactIntersectionPointOfTheIntPCurvePCurveOfCInter.Perform (in/out: NumSegOn1, NumSegOn2, ParamOnSeg1, ParamOnSeg2)
-
-- B: `Perform(self, Poly1: HLRBRep_ThePolygon2dOfTheIntPCurvePCurveOfCInter, Poly2: HLRBRep_ThePolygon2dOfTheIntPCurvePCurveOfCInter) -> tuple[int, int, float, float]`
-- A: `Perform(self, Poly1: HLRBRep_ThePolygon2dOfTheIntPCurvePCurveOfCInter, Poly2: HLRBRep_ThePolygon2dOfTheIntPCurvePCurveOfCInter, NumSegOn1: int, NumSegOn2: int, ParamOnSeg1: float, ParamOnSeg2: float) -> tuple[int, int, float, float]`
 
 ### IFSelect
 
@@ -1257,28 +1261,6 @@ B and A are nanobind's signature lines of the installed 8.0.2.1 and 8.0.2.2 whee
 - B: `InitLengthBetweenCurvilinearFaces_s(theFirstFace: TopoDS_Face, theSecondFace: TopoDS_Face, theFirstAttach: gp_Pnt, theSecondAttach: gp_Pnt, theDirOnPlane: gp_Dir) -> tuple[Geom_Surface, Geom_Surface]`
 - A: `InitLengthBetweenCurvilinearFaces_s(theFirstFace: TopoDS_Face, theSecondFace: TopoDS_Face, theFirstSurf: Geom_Surface | None, theSecondSurf: Geom_Surface | None, theFirstAttach: gp_Pnt, theSecondAttach: gp_Pnt, theDirOnPlane: gp_Dir) -> tuple[Geom_Surface, Geom_Surface]`
 
-### RWGltf
-
-#### RWGltf_GltfMaterialMap.AddImages (in/out: theIsStarted)
-
-- B: `AddImages(self, theWriter: RWGltf_GltfOStreamWriter | None, theStyle: XCAFPrs_Style) -> bool`
-- A: `AddImages(self, theWriter: RWGltf_GltfOStreamWriter | None, theStyle: XCAFPrs_Style, theIsStarted: bool) -> bool`
-
-#### RWGltf_GltfMaterialMap.AddMaterial (in/out: theIsStarted)
-
-- B: `AddMaterial(self, theWriter: RWGltf_GltfOStreamWriter | None, theStyle: XCAFPrs_Style) -> bool`
-- A: `AddMaterial(self, theWriter: RWGltf_GltfOStreamWriter | None, theStyle: XCAFPrs_Style, theIsStarted: bool) -> bool`
-
-#### RWGltf_GltfMaterialMap.AddTextures (in/out: theIsStarted)
-
-- B: `AddTextures(self, theWriter: RWGltf_GltfOStreamWriter | None, theStyle: XCAFPrs_Style) -> bool`
-- A: `AddTextures(self, theWriter: RWGltf_GltfOStreamWriter | None, theStyle: XCAFPrs_Style, theIsStarted: bool) -> bool`
-
-#### RWGltf_GltfMaterialMap.FlushGlbBufferViews (in/out: theBuffViewId)
-
-- B: `FlushGlbBufferViews(self, theWriter: RWGltf_GltfOStreamWriter | None, theBinDataBufferId: int) -> int`
-- A: `FlushGlbBufferViews(self, theWriter: RWGltf_GltfOStreamWriter | None, theBinDataBufferId: int, theBuffViewId: int) -> int`
-
 ### RWHeaderSection
 
 #### RWHeaderSection_GeneralModule.CheckCase (in/out: ach)
@@ -1526,11 +1508,6 @@ B and A are nanobind's signature lines of the installed 8.0.2.1 and 8.0.2.2 whee
 - A: `ReadEntity(self, num: int, nump: int, mess: str, ach: Interface_Check | None, atype: Standard_Type | None, ent: Standard_Transient | None) -> tuple[bool, Interface_Check, Standard_Transient]`
 - B: `ReadEntity(self, num: int, nump: int, mess: str, sel: StepData_SelectType) -> tuple[bool, Interface_Check]`
 - A: `ReadEntity(self, num: int, nump: int, mess: str, ach: Interface_Check | None, sel: StepData_SelectType) -> tuple[bool, Interface_Check]`
-
-#### StepData_StepReaderData.ReadEnum (in/out: ach, val)
-
-- B: `ReadEnum(self, num: int, nump: int, mess: str, enumtool: StepData_EnumTool) -> tuple[bool, Interface_Check, int]`
-- A: `ReadEnum(self, num: int, nump: int, mess: str, ach: Interface_Check | None, enumtool: StepData_EnumTool, val: int) -> tuple[bool, Interface_Check, int]`
 
 #### StepData_StepReaderData.ReadInteger (in/out: ach, val)
 

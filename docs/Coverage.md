@@ -30,7 +30,7 @@ Numbers from a fresh generator run of the six toolkits (`python -m generator --t
 ## Usability check
 
 - Bound members whose signature names a type nanobind does not know -- a quoted C++ type in the stubs, also inside `list[...]` and unions -- are listed with their reason in `tests/test_typing.py` (`QUOTED_TYPES`); an unlisted one fails the tests. One is left in 8.0.2.1: `NCollection_DefaultHasher__wchar_t.__call__` (`wchar_t` has no caster). 8.0.2.0 had 12, down from 275 before the gap audit; the `std::shared_mutex` getters, `Graphic3d_Layer.ArrayOfStructures()` and `Standard_ErrorHandler.Error()` are reported and not bound since (R-UNSUPPORTED, R-UNBOUND-TYPE), `BOPTools_BoxPairSelector.Pairs()` and `BVH_ObjectSet__float__3.Objects()` work, and the types of the BRepGraph Refs iterators are bound. (`BVH_Box/Set/Tree<double, 3>` were on this list until R-TEMPLATE-BASE, 2026-09-21.)
-- The 29 `VrmlData` members that take a `VrmlData_InBuffer` cannot be called either: the class is bound with its copy constructor only, its stream constructor is excluded ([Excluded](Excluded.md)), so Python cannot make a first one.
+- Since 8.0.2.2 the members taking a class Python can never make are not bound either (R-UNBOUND-TYPE): the 29 `VrmlData` members taking a `VrmlData_InBuffer`, the 5 of `RWGltf_GltfMaterialMap` taking a `RWGltf_GltfOStreamWriter`, `StepData_StepReaderData::ReadEnum` (`StepData_EnumTool`) and one `HLRBRep_ExactIntersectionPointOfTheIntPCurvePCurveOfCInter::Perform`. The four classes are in `overrides.toml [skip] classes`.
 - Everything else that is bound is callable.
 
 ## Carried forward

@@ -113,8 +113,9 @@ def test_a_stream_wrapper_parameter_takes_the_stream_it_wraps():
     assert (moved.X(), moved.Y(), moved.Z()) == (4.0, 5.0, 6.0)
     with pytest.raises(TypeError):                                        # a binary package: BinaryIO, not TextIO
         BinTools.BinTools_ShapeReader().ReadLocation(io.StringIO(""))
-    # VrmlData_Box::Read(VrmlData_InBuffer&) still takes the struct, which nothing in Python can make
-    assert "theBuffer: nanocct.VrmlData.VrmlData_InBuffer" in VrmlData.VrmlData_Box.Read.__doc__
+    # VrmlData_InBuffer is no wrapper (public fields, state its callers manage) and nothing in Python can make one: the class
+    # is skipped, so VrmlData_Box::Read(VrmlData_InBuffer&) and the other members taking it are not bound (R-UNBOUND-TYPE)
+    assert not hasattr(VrmlData, "VrmlData_InBuffer") and not hasattr(VrmlData.VrmlData_Box, "Read")
 
 
 def test_a_file_like_moves_on_by_what_occt_read(tmp_path):

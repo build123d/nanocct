@@ -43,3 +43,12 @@ def test_pointer_template_arguments_and_include_prelude():
     assert ("header", "HLRTopoBRep", "HLRTopoBRep: extra headers not self-contained, Adaptor2d_Curve2d.hxx included first") in rows
     cpp = (REPORT.parent / "HLRTopoBRep.cpp").read_text()
     assert cpp.index("#include <Adaptor2d_Curve2d.hxx>") < cpp.index("#include <Contap_Contour.hxx>")
+
+
+def test_a_class_python_cannot_make_is_not_bound():
+    """HLRBRep_ThePolygon2dOfTheIntPCurvePCurveOfCInter's constructor takes a reference to a pointer (R-UNSUPPORTED), so Python
+    could never make one: skipped as a class since 8.0.2.2 (overrides.toml [skip] classes), and the Perform overload taking
+    two of them is not bound (R-UNBOUND-TYPE). The other Perform, from start parameters, stays."""
+    assert not hasattr(HLRBRep, "HLRBRep_ThePolygon2dOfTheIntPCurvePCurveOfCInter")
+    perform = HLRBRep.HLRBRep_ExactIntersectionPointOfTheIntPCurvePCurveOfCInter.Perform
+    assert [s[0].split("(")[1].split(",")[1].strip() for s in perform.__nb_signature__] == ["Uo: float"]

@@ -197,8 +197,13 @@ def test_report_categories():
                       "overload-collision": 3,    # StepToTopoDS_Builder::Init, derived class first (R-OVERLOAD-ORDER)
                       "null-bool": 1,             # StepData_SelectType (R-NULL-BOOL, 2026-09-30)
                       # STEPCAFControl_Reader, StepFile_ReadData: their destructors free what they point to (R-COPY)
-                      "copy": 2}
-    assert len(lines) == 20
+                      "copy": 2,
+                      # StepData_StepReaderData::ReadEnum takes a StepData_EnumTool, skipped as a class since 8.0.2.2: its one
+                      # constructor has 40 parameters (max_params), so Python could never make one (R-UNBOUND-TYPE)
+                      "unbound-type": 1}
+    assert len(lines) == 21
+    from nanocct import StepData
+    assert not hasattr(StepData, "StepData_EnumTool") and not hasattr(StepData.StepData_StepReaderData, "ReadEnum")
     # which members R-UNDEFINED reports is the platform's business (macOS names four entities, Windows others), so
     # only the package is asserted here; the portable categories above are what this test is really about
     assert all(line.split("\t")[1].lower().startswith(("step", "rwstep", "apiheadersection")) for line in undefined)                                       # 1 040 classes, 7 688 methods bound

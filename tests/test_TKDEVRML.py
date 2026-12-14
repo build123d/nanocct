@@ -171,9 +171,9 @@ def test_the_drawer_and_the_de_provider(tmp_path, meshed_box, quiet_messenger):
 
 
 def test_report_is_the_vrmldata_raw_pointers():
-    """All 23 are in VrmlData, the VRML 2.0 DOM: the index arrays it hands out as `const int*&` into its own memory,
-    VrmlData_InBuffer (which *holds* the istream it parses from), and
-    VrmlData_IndexedFaceSet::GetNormal -- declared Standard_EXPORT at VrmlData_IndexedFaceSet.hxx:180 and defined
+    """All are in VrmlData, the VRML 2.0 DOM: the index arrays it hands out as `const int*&` into its own memory, the 29
+    members taking a VrmlData_InBuffer (which *holds* the istream it parses from; skipped as a class since 8.0.2.2, so
+    those members are not bound: R-UNBOUND-TYPE), and VrmlData_IndexedFaceSet::GetNormal -- declared Standard_EXPORT at VrmlData_IndexedFaceSet.hxx:180 and defined
     nowhere in OCCT, which the nm check caught before the linker did."""
     lines = [line for line in REPORT.read_text().splitlines() if not line.startswith("#")]
     all_lines, lines, undefined, _ = report("TKDEVRML")
@@ -185,8 +185,13 @@ def test_report_is_the_vrmldata_raw_pointers():
     lines = [line for line in lines if not line.startswith("kept")]
     # 25 until R-STR bound the two scene stream operators (8.14); 25 again since R-UNBOUND-TYPE judges binder instantiations
     # (2026-09-30): NamedNodesIterator() and InfoIterator() return Iterators of maps/lists no binder instantiates
-    assert len(lines) == 25
+    # 52 since 8.0.2.2: VrmlData_InBuffer skipped as a class (+1), the 29 members taking it not bound (+29), its own three
+    # lines gone (-3: the LinePtr field, the Input stream field, the stream constructor)
+    assert len(lines) == 52
     assert all(line.split("\t")[1] == "VrmlData" for line in all_lines)
-    assert sum(line.startswith("raw-pointer") for line in lines) == 18
+    assert sum(line.startswith("raw-pointer") for line in lines) == 17
+    assert sum(line.startswith("unbound-type") and "type VrmlData_InBuffer is not bound" in line for line in lines) == 29
+    from nanocct import VrmlData
+    assert not hasattr(VrmlData, "VrmlData_InBuffer") and not hasattr(VrmlData.VrmlData_Box, "Read")
     assert all("VrmlData_IndexedFaceSet::GetNormal" in line or "VrmlData_Node::VrmlData_Node()" in line
                for line in undefined)

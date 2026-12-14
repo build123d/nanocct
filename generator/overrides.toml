@@ -61,10 +61,6 @@
 "TopOpeBRep_FacesFiller::ProcessVPondgE" = ["PVKind", "PVIndex", "EPIfound", "IEPI", "CPIfound", "ICPI"]   # TopOpeBRep_vprdeg.cxx:642, TopOpeBRep_vpr.cxx:405
 "CDF_Application::Read" = ["theDocument"]   # CDF_Application.cxx:437
 "PCDM_ReadWriter::FileFormat" = ["theData"]   # PCDM_ReadWriter.cxx:166
-"RWGltf_GltfMaterialMap::AddImages" = ["theIsStarted"]   # RWGltf_GltfMaterialMap.cxx:74
-"RWGltf_GltfMaterialMap::AddMaterial" = ["theIsStarted"]   # RWGltf_GltfMaterialMap.cxx:274
-"RWGltf_GltfMaterialMap::AddTextures" = ["theIsStarted"]   # RWGltf_GltfMaterialMap.cxx:301
-"RWGltf_GltfMaterialMap::FlushGlbBufferViews" = ["theBuffViewId"]   # RWGltf_GltfMaterialMap.cxx:193
 "IGESData_GeneralModule::OwnCheckCase(CN, ent, shares, ach)" = ["ach"]   # IGESAppli_GeneralModule.cxx:469, IGESBasic_GeneralModule.cxx:405; overrides: 8
 "IGESAppli_ToolDrilledHole::OwnCheck" = ["ach"]   # IGESAppli_ToolDrilledHole.cxx:132
 "IGESAppli_ToolElementResults::OwnCheck" = ["ach"]   # IGESAppli_ToolElementResults.cxx:297
@@ -189,7 +185,6 @@
 "StepData_StepReaderData::ReadBoolean" = ["ach"]   # StepData_StepReaderData.cxx:1779
 "StepData_StepReaderData::ReadEntity(num, nump, mess, ach, sel)" = ["ach"]   # StepData_StepReaderData.cxx:1685
 "StepData_StepReaderData::ReadEntity(num, nump, mess, ach, atype, ent)" = ["ach", "ent"]   # StepData_StepReaderData.cxx:1609, StepData_StepReaderData.cxx:1580
-"StepData_StepReaderData::ReadEnum" = ["ach", "val"]   # StepData_StepReaderData.cxx:1986, StepData_StepReaderData.cxx:1952
 "StepData_StepReaderData::ReadInteger" = ["ach", "val"]   # StepData_StepReaderData.cxx:1729, StepData_StepReaderData.cxx:1706
 "StepData_StepReaderData::ReadList" = ["ach"]   # StepData_StepReaderData.cxx:1177
 "StepData_StepReaderData::ReadLogical" = ["ach", "flag"]   # StepData_StepReaderData.cxx:1832, StepData_StepReaderData.cxx:1801
@@ -263,7 +258,6 @@
 "HLRAlgo::UpdateMinMax" = ["Min", "Max"]   # HLRAlgo.cxx:62, HLRAlgo.cxx:66
 "HLRBRep_Curve::Update" = ["TotMin", "TotMax"]   # HLRBRep_Curve.cxx:223
 "HLRBRep_Curve::UpdateMinMax" = ["TotMin", "TotMax"]   # HLRBRep_Curve.cxx:234
-"HLRBRep_ExactIntersectionPointOfTheIntPCurvePCurveOfCInter::Perform" = ["NumSegOn1", "NumSegOn2", "ParamOnSeg1", "ParamOnSeg2"]   # IntCurve_ExactIntersectionPoint.gxx:60, IntCurve_ExactIntersectionPoint.gxx:65
 "TDF_CopyLabel::ExternalReferences" = ["aDataSet"]   # TDF_CopyLabel.cxx:74
 "TDocStd_Application::Open(theIStream, theDoc, theRange)" = ["theDoc"]   # TDocStd_Application.hxx:264
 "TDocStd_Application::Open(theIStream, theDoc, theFilter, theRange)" = ["theDoc"]   # TDocStd_Application.cxx:308
@@ -348,13 +342,22 @@ classes = [
     "Standard_Static_Assert<true>",     # the specialisation behind the STANDARD_STATIC_ASSERT macro; no API
     "BOPTools_PairSelector<2>",         # OCCT bug: its virtual RejectNode builds a BVH_Box<double, 3> from 2D vectors, so the 2D
                                         # instantiation (BOPTools_Box2dPairSelector) cannot be instantiated in C++ either (2026-09-21)
+    # Classes Python can never hold an instance of: their only constructor cannot be bound and no member hands one out, so
+    # the members taking one could never be called. Unbound, R-UNBOUND-TYPE skips those members (and reports them).
+    "VrmlData_InBuffer",                # the VRML parser's cursor: its constructor takes the stream it keeps (Input), a stream
+                                        # the binding only lends for one call (Excluded.md); 29 members. VrmlData_Scene.Read reads a file
+    "RWGltf_GltfOStreamWriter",         # RWGltf_CafWriter's JSON writer: its constructor takes the stream it keeps; the 5 members of
+                                        # RWGltf_GltfMaterialMap taking it are steps of RWGltf_CafWriter.Perform, which writes the materials
+    "StepData_EnumTool",                # its one constructor has 40 parameters (max_params below); OCCT only makes file-local static
+                                        # ones inside STEP schema classes; StepData_StepReaderData::ReadEnum
+    "HLRBRep_ThePolygon2dOfTheIntPCurvePCurveOfCInter",   # its constructor takes a reference to a pointer (R-UNSUPPORTED); an
+                                        # internal of HLRBRep's curve intersector (HLRBRep_ExactIntersectionPoint...::Perform)
 ]
 # A signature wider than this is skipped, method or constructor. nanobind builds the signature by recursing once per
 # parameter and MSVC then hits "fatal error C1202: recursive type or function dependency context too complex", which
 # no flag raises (/constexpr:depth2048 and /constexpr:steps100000000 both tested). Measured: 37 parameters compile,
 # 40 do not, so the cut sits between them. Exactly one signature in the whole tree is affected -- the 40-argument
-# StepData_EnumTool("e0","e1",...) convenience constructor; the class keeps its other members and AddDefinition()
-# builds the same table one value at a time.
+# StepData_EnumTool("e0","e1",...) constructor. It is the class's only one, so StepData_EnumTool itself is skipped above.
 max_params = 38
 
 # Classes that are copy/move constructible on paper but whose copy or move does not compile. nanobind instantiates its

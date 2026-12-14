@@ -145,12 +145,20 @@ def test_report_is_eighteen_lines():
     # does not keep the map back -- that would be a keep-alive cycle (R-RESULT-KEEP)
     # 17 since 2026-10-02: three classes whose destructor frees what their pointers point to have no copy constructor (R-COPY)
     # 18 since 2026-10-02: the parser's face list, a container it owns and hands out by reference (R-VIEW-GUARD)
-    assert len(lines) == 18
+    # 22 since 8.0.2.2: RWGltf_GltfOStreamWriter is skipped as a class (+1, Python could never make one: its constructor takes
+    # the stream it keeps), the 5 RWGltf_GltfMaterialMap members taking it are not bound (+5, R-UNBOUND-TYPE), and the
+    # writer's own lines go (-2: its stream constructor, its rapidjson::Writer base)
+    assert len(lines) == 22
     assert [line.split("\t")[2].split("(")[0] for line in lines if line.startswith("view-guard")] == ["RWGltf_GltfJsonParser::FaceList"]
     assert [line.split("\t")[2].split(":")[0] for line in lines if line.startswith("copy")] == [
         "RWGltf_GltfLatePrimitiveArray", "RWGltf_GltfMaterialMap", "RWGltf_TriangulationReader"]
+    # the keep decision is made in the parse, before R-UNBOUND-TYPE drops these members in the emitter: the 5 lines stay
     assert sum(line.startswith("lifetime") and "RWGltf_GltfMaterialMap::" in line and "theWriter" in line for line in lines) == 5
+    assert sum(line.startswith("unbound-type") and "type RWGltf_GltfOStreamWriter is not bound" in line for line in lines) == 5
     assert sum("rapidjson" in line and "namespace skipped" in line for line in lines) == 4
-    assert sum("R-TEMPLATE-BASE" in line for line in lines) == 2   # the two rapidjson bases, dropped
-    # the two stream lines are objects that *hold* a stream beyond the call, as for BinTools (Excluded.md)
-    assert sum(line.startswith("stream") for line in lines) == 2
+    assert sum("R-TEMPLATE-BASE" in line for line in lines) == 1   # the parser's rapidjson base, dropped
+    # the stream line is an object that *holds* a stream beyond the call, as for BinTools (Excluded.md)
+    assert sum(line.startswith("stream") for line in lines) == 1
+    from nanocct import RWGltf
+    assert not hasattr(RWGltf, "RWGltf_GltfOStreamWriter")
+    assert not any(hasattr(RWGltf.RWGltf_GltfMaterialMap, m) for m in ("AddImages", "AddTextures", "FlushGlbBufferViews", "FlushGlbImages"))

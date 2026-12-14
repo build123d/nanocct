@@ -186,7 +186,7 @@ def test_quoted_types_are_listed():
 # with mypy 2.3.1 (uv.lock); a mypy upgrade may move them.
 # overload-overlap 7: R-INOUT made ShapeConstruct_Curve::FixKnots(handle<NCollection_HArray1<double>>&) take its array, next to
 # FixKnots(NCollection_Array1<double>&): an HArray1 is an Array1 (C++ and nanobind both pick the handle overload for it).
-STUB_ERROR_PINS = {"override": 674, "misc": 33, "overload-cannot-match": 15, "overload-overlap": 7}
+STUB_ERROR_PINS = {"override": 673, "misc": 33, "overload-cannot-match": 15, "overload-overlap": 7}
 QUOTED_TYPE_CODES = ("valid-type", "name-defined")
 
 
