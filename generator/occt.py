@@ -203,3 +203,45 @@ def copy_private_headers(tree: OcctTree, dest: Path) -> list[str]:
             copied.append(name)
             pending.append(target)                # what it includes counts too
     return sorted(copied)
+
+
+# Binding-Rules.md R-STUB-NOTICE: the stubs reproduce OCCT header documentation (R-DOCSTRING), so each one names the OCCT
+# files its docstrings came from, with their copyright lines and licence notices as the files have them.
+_HEADER_SUFFIXES = (".hxx", ".lxx", ".pxx", ".gxx", ".h")
+
+
+def source_paths(tree: OcctTree) -> dict[str, str]:
+    """Header file name -> its path in the OCCT source tree, relative to it (`src/ModelingData/.../gp_Pnt.hxx`). The names
+    are unique in OCCT (8377 in V8_0_2); a duplicate would make the mapping of an installed header ambiguous, so it fails."""
+    found: dict[str, str] = {}
+    for p in sorted((tree.src / "src").rglob("*")):
+        if p.suffix in _HEADER_SUFFIXES and p.is_file():
+            if p.name in found:
+                raise RuntimeError(f"R-STUB-NOTICE: {p.name} is in the OCCT source twice ({found[p.name]}, {p.relative_to(tree.src)})")
+            found[p.name] = p.relative_to(tree.src).as_posix()
+    return found
+
+
+def header_notice(path: Path) -> tuple[list[str], str]:
+    """The copyright lines and the licence notice of an OCCT source file, from its leading `//` comment block, as written
+    (the `//` and one space after it removed). The other lines of the block ("Created on", "Created by") are left out;
+    the licence notice runs from "This file is part of" to the end of the block, "" when the file has none."""
+    block: list[str] = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("//"):
+            text = line[2:]
+            block.append((text[1:] if text.startswith(" ") else text).rstrip())
+        elif len(block) > 0 or line.strip() != "":
+            break
+    copyright = [line for line in block if line.startswith("Copyright")]
+    start = next((i for i, line in enumerate(block) if line.startswith("This file is part of")), None)
+    licence = "\n".join(block[start:]).strip("\n") if start is not None else ""
+    return copyright, licence
+
+
+def occt_tag(root: Path) -> str:
+    """The OCCT tag the sources are fetched at: TAG in deps/fetch-occt-src.sh, the one place it is set."""
+    m = re.search(r"^TAG=(\S+)$", (root / "deps" / "fetch-occt-src.sh").read_text(), re.M)
+    if m is None:
+        raise RuntimeError("deps/fetch-occt-src.sh: no TAG=")
+    return m.group(1)

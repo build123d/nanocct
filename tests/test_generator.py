@@ -1175,6 +1175,15 @@ def test_ir_classes_and_nesting(rules_ir):
     assert [f.name for f in nested.fields] == ["Val"]
 
 
+def test_ir_doc_sources_name_the_header_and_the_outermost_symbol(rules_ir):
+    """R-STUB-NOTICE: every docstring's header file is recorded with the outermost class, enum or function it documents --
+    a member and a nested class count for their class -- so the stubs can name the OCCT files their text came from."""
+    assert [Path(f).name for f in rules_ir.doc_sources] == ["Rules.hxx"]
+    symbols = next(iter(rules_ir.doc_sources.values()))
+    assert {"Rules_Thing", "Rules_Value"} <= set(symbols)
+    assert "Nested" not in symbols and "Coord" not in symbols          # nested class and member: under Rules_Value
+
+
 def test_ir_out_parameters(rules_ir):
     coord = _method(rules_ir, "Rules_Value", "Coord")
     assert [(p.name, p.is_out, p.is_inout) for p in coord.params] == [("theX", True, False), ("theY", True, False)]

@@ -285,4 +285,5 @@ class PackageIR:
     instances: dict[str, TemplateInstance] = field(default_factory=dict)  # NCollection instances used in bound signatures
     owned_args: set[str] = field(default_factory=set)   # R-OWNER: instance arguments with known OCAF owners (TDF_Label, handle<TDF_Attribute>)
     copy_owner_instances: dict[str, str] = field(default_factory=dict)   # R-COPY: binder instantiations whose elements are owners -> where
+    doc_sources: dict[str, list[str]] = field(default_factory=dict)   # R-STUB-NOTICE: header file -> symbols documented from it
     report: list[str] = field(default_factory=list)

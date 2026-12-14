@@ -100,6 +100,9 @@ endif
 
 PY_VERSION := 3.14
 CPTAG      := cp$(subst .,,$(PY_VERSION))
+# The date the stubs' notice gives (R-STUB-NOTICE): the commit date of the sources, read here on the host, where git is,
+# and handed to generator.stubs -- also inside the manylinux container, which gets it on its command line.
+export NANOCCT_SOURCE_DATE := $(shell git -C $(ROOT) log -1 --format=%cs 2>/dev/null)
 
 # Per-platform plumbing. CONTAINER runs a command inside the manylinux image with the repository at /work.
 CONTAINER  := $(DEPS)/run-manylinux.sh
@@ -468,7 +471,7 @@ else ifeq ($(PLATFORM),wasm)
 	        "$(WASM_PY)" -m generator.stubs --python "$(ROOT)/tools/pyodide-python"'
 	$(RUN_SH) $(DEPS)/stage.sh $(BUILD_DIR) $(STAGE_DIR)
 else
-	$(CONTAINER) "cd /work && PYTHONPATH=/work/stage-ml $(ML_PY) -m generator.stubs"
+	$(CONTAINER) "cd /work && NANOCCT_SOURCE_DATE=$(NANOCCT_SOURCE_DATE) PYTHONPATH=/work/stage-ml $(ML_PY) -m generator.stubs"
 	$(CONTAINER) "/work/deps/stage.sh build-ml stage-ml"
 endif
 

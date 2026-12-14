@@ -34,7 +34,10 @@ the exception does not exempt it from the LGPL. nanocct distributes each
 generated stub file as a whole, including nanocct's contributions to it, under
 the LGPL version 2.1 with the Open CASCADE exception version 1.0 (SPDX:
 LGPL-2.1-only WITH OCCT-exception-1.0). Each stub says so in a comment at its
-top, with the OCCT and nanocct versions it was made from.
+top, with the OCCT and nanocct versions and the date it was made from, and
+names the OCCT header files its docstrings came from, each with its path in the
+OCCT sources, the symbols documented from it and its copyright lines, followed
+by the licence notices of these files, all as the files have them.
 
 The OCCT version used is pinned in `deps/fetch-occt-src.sh` (tag V8_0_2) and its
 complete corresponding source is available from

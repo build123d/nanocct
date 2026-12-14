@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**Changed:**
+
+- Every type stub names the OCCT header files its docstrings came from, each by its path in the OCCT sources with the classes and functions documented from it and its copyright lines, followed by these files' licence notices, all as the files have them, and the date of the sources it was made from. Until now a stub only referred to "the copyright holders identified in the originating OCCT header files" in general (R-STUB-NOTICE)
+
 ## v8.0.2.2 (2026-12-14)
 
 **Changed:**

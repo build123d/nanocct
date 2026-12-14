@@ -219,6 +219,23 @@ def clang_args(tree: OcctTree) -> list[str]:
     return args
 
 
+# Where each docstring's text came from (R-DOCSTRING, R-STUB-NOTICE): the header file as libclang read it -> the outermost
+# C++ symbols documented from it (a class, enum or free function; members count for their class). Per package (reset with
+# the package state, handed out as PackageIR.doc_sources): the stubs list these headers with their copyright notices.
+_doc_sources: dict[str, set[str]] = {}
+
+
+def _doc_symbol(cursor: cindex.Cursor) -> str:
+    """The outermost class, enum or function a documented declaration belongs to, without its namespaces."""
+    symbol = cursor
+    parent = cursor.semantic_parent
+    while parent is not None and parent.kind in (K.CLASS_DECL, K.STRUCT_DECL, K.CLASS_TEMPLATE, K.UNION_DECL, K.ENUM_DECL,
+                                                 K.CLASS_TEMPLATE_PARTIAL_SPECIALIZATION) and parent.spelling != "":
+        symbol = parent
+        parent = parent.semantic_parent
+    return symbol.spelling
+
+
 # Binding-Rules.md R-DOCSTRING: a class's or member's docstring is its raw_comment without the comment markers
 def _doc(cursor: cindex.Cursor) -> str:
     raw = cursor.raw_comment
@@ -238,6 +255,8 @@ def _doc(cursor: cindex.Cursor) -> str:
         lines.pop(0)
     while len(lines) > 0 and lines[-1] == "":
         lines.pop()
+    if len(lines) > 0 and cursor.location.file is not None and _doc_symbol(cursor) != "":   # R-STUB-NOTICE
+        _doc_sources.setdefault(cursor.location.file.name, set()).add(_doc_symbol(cursor))
     return "\n".join(lines)
 
 
@@ -3338,7 +3357,7 @@ def include_prelude(headers: list[str], include_dir: Path, args: list[str]) -> l
 # changes (a mutating call, an item assignment, a `global` rebinding) and requires it in exactly one of these lists, so a
 # new one cannot be added without deciding when it is reset.
 _PACKAGE_STATE = (   # filled while parsing one package; emptied by _reset_package_state() before the next
-    "_instances_seen", "_owned_instance_args", "_template_bases", "_template_uses", "_dependent_bases", "_dependent_uses",
+    "_doc_sources", "_instances_seen", "_owned_instance_args", "_template_bases", "_template_uses", "_dependent_bases", "_dependent_uses",
     "_dependent_keys",
     "_held_by_class", "_held_open", "_layout_of_type", "_views_open", "_class_layouts", "_kept_view_open", "_fields_open",
     "_instance_layouts", "_instance_owners", "_cycle_open", "_strong_edges_of")
@@ -3678,4 +3697,5 @@ def parse_package(tree: OcctTree, pkg: Package, args: list[str] | None = None, k
                 continue
             args = [a.strip() for a in m.group(2).split(",")]
             ir.instances.setdefault(spelled, TemplateInstance(template=m.group(1), args=args, key=spelled))
+    ir.doc_sources = {f: sorted(symbols) for f, symbols in sorted(_doc_sources.items())}   # R-STUB-NOTICE
     return ir

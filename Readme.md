@@ -133,7 +133,7 @@ nanocct makes use of and is based on facilities provided by the Open CASCADE Tec
 - **nanocct's own code** is Apache-2.0 ([LICENSE](https://github.com/build123d/nanocct/blob/main/LICENSE)). Third-party material retains its own licensing, as described below.
 - **The wheels as a whole** carry, besides nanocct's own code:
     - the OCCT libraries, under LGPL-2.1 with the Open CASCADE exception 1.0. They are separate shared libraries, so you can replace them with an interface-compatible modified build, preserving the file names and ABI the wheel expects; building from the same OCCT version is the recommended starting point;
-    - the type stubs (`.pyi`), whose docstrings reproduce and adapt OCCT's header documentation: each stub file as a whole is under LGPL-2.1 with the Open CASCADE exception 1.0, and says so at its top;
+    - the type stubs (`.pyi`), whose docstrings reproduce and adapt OCCT's header documentation: each stub file as a whole is under LGPL-2.1 with the Open CASCADE exception 1.0, and says so at its top, where it also names the OCCT header files its documentation came from, with their copyright and licence notices;
     - FreeImage and FreeType;
     - on Linux, fontconfig and the system libraries it needs;
     - on Windows, the Microsoft Visual C++ runtime.

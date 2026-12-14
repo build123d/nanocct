@@ -81,6 +81,41 @@ How often a rule fires is not quoted here: those counts are pinned per platform 
     assert vars(Bnd_Range.Bounds)["Min"].__doc__ == "Minimum value of the range"
     ```
 
+### R-STUB-NOTICE
+
+- **C++ Idiom**
+
+    The copyright and licence comment at the top of every OCCT header, whose documentation R-DOCSTRING copies
+
+- **OCCT examples**
+
+    - `// Copyright (c) 1991-1999 Matra Datavision` and `// Copyright (c) 1999-2014 OPEN CASCADE SAS` above the LGPL notice (`gp_Pnt.hxx:1-13`)
+    - `// This file is part of commercial software by OPEN CASCADE SAS, ...` (`Geom2dConvert_PPoint.hxx`, one of four headers with another notice)
+
+- **Rule**
+
+    - A stub is source text, which the Open CASCADE exception does not cover, so each `.pyi` as a whole is `LGPL-2.1-only WITH OCCT-exception-1.0` and says so at its top.
+    - The notice names the OCCT header files its docstrings came from, by their path in the OCCT sources at the fetched tag (`deps/fetch-occt-src.sh`), each with the symbols documented from it and its copyright lines as the file has them; then each distinct licence notice of these files, once, as the files have it.
+    - The files are recorded where the docstrings are read (`parse._doc`: the header of the comment and the outermost class, enum or function it documents), so a template's or a base's header in another package counts too; a stub lists those whose symbols it contains.
+    - The notice is dated by the commit date of the sources (`NANOCCT_SOURCE_DATE`, set by the Makefile from git), so that regenerating a commit gives the same stubs.
+
+- **Python**
+
+    - A comment block before the module docstring of every stub.
+
+- **Python examples**
+
+    ```python
+    from pathlib import Path
+
+    import nanocct
+
+    head = (Path(nanocct.__file__).parent / "gp.pyi").read_text(encoding="utf-8").split("\n\n", 1)[0]
+    assert "# SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0" in head
+    assert "#   src/FoundationClasses/TKMath/gp/gp_Pnt.hxx: gp_Pnt" in head
+    assert "#     Copyright (c) 1991-1999 Matra Datavision" in head
+    ```
+
 ## 7.2 Names
 
 What a member, class or enumerator is called in Python (the user-facing summary is 3.1).
