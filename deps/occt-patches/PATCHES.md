@@ -9,6 +9,7 @@ The patches in this directory fix OCCT defects that build123d's tests show (`tes
 | 0003 | `BOPAlgo_PaveFiller_6.cxx` (`PostTreatFF`) | TKBO | build123d #1390 |
 | 0004 | `BOPAlgo_PaveFiller_6.cxx` (`FilterPavesOnCurves`) | TKBO | build123d #1390 |
 | 0005 | `ProjLib_ComputeApprox.cxx` | TKGeomBase | build123d #1597 |
+| 0006 | `IntPatch_ImpPrmIntersection.cxx` | TKGeomAlgo | build123d #1464 |
 
 ## build123d #1390: a fuse of two pipes that touch from inside loses a pipe
 
@@ -86,10 +87,21 @@ The cause is the projection of the edge onto the cone: projecting a closed curve
 - **When it kicks in:** only for a cone, only for a curve that is not a conic (the conics take another branch), and only where its samples cross the seam: a crossing after the first step, or one in the first step.
 - **Why it does not break other cases:** a curve whose samples do not cross the seam is unwrapped as before, and so is the first crossing of any curve (the old shift is zero there). On later crossings the cone now computes what the cylinder's unwrapping computes. The end-of-curve protection is unchanged.
 
+## build123d #1464: a cut by a plane through an edge of a ruled face does nothing
+
+A box cut by two lofted slopes, then by a lofted ramp: the slope faces are bilinear ruled B-spline faces (lofts between skew lines), and the ramp's bottom plane contains the top edge of each slope face. The cut silently removes nothing (common volume 0); a ramp whose plane meets the slopes elsewhere cuts. Such a plane meets the ruled face in the edge and in an interior ruling of the other family that runs straight to the edge; OCCT's face/face intersection returned the edge alone, so the slope faces were not split. A plane through two interior rulings was right. build123d's test is `test_cut_through_edge_of_ruled_face`.
+
+### 0006: a walking line that runs into a restriction line is no tangent zone
+
+- **What it does:** `IntPatch_ImpPrmIntersection` intersects a quadric (here the plane) with a parametric surface. It turns boundary isolines of the parametric surface that lie on the quadric into restriction lines, walks the other intersection lines, and then deletes a walking line that coincides with a restriction line (`IsCoincide`). A point of a walking line counts as coinciding where it lies on the restriction line, or where the 2D segment from it to the restriction line is all intersection points (a tangent zone beside the restriction line). The patch first continues the walking line straight along its direction at the point; where that passes the point's projection on the restriction line within the same 2D tolerance, the line runs into the restriction line there, and `IsCoincide` answers no.
+- **What it fixes:** the interior ruling runs straight to the edge, so the segment from each of its points to the edge is a piece of the ruling itself; every point of it is an intersection point, and the ruling was deleted as a tangent zone. The walking had found it (1001 points); with the patch the section of the plane through the edge is the ruling and the edge split where they meet (3 edges, before 1), and the cut of build123d's test removes 18310.5 (cut plus common give the uncut solid).
+- **When it kicks in:** only in `IsCoincide`, only for a walking line against a restriction line, only at a point that is off the restriction line, and only where the line, continued straight from that point, reaches the restriction line at the point's projection.
+- **Why it does not break other cases:** points on the restriction line, and walking lines that do not run straight to it, are tested as before. Where the patch answers no, the old test's evidence was the walking line's own points, which say nothing about the surfaces beside it; a walking line in a genuine tangent zone that ran straight into the restriction line would now be kept, an extra edge rather than a lost one. The plane through two interior rulings gives the same 4 edges as before.
+
 ## Regression
 
-With all five patches (nanocct 8.0.2.3.dev0), test by test against the released nanocct 8.0.2.2 (unpatched OCCT 8.0.2):
+With all six patches (nanocct 8.0.2.3.dev0), test by test against the released nanocct 8.0.2.2 (unpatched OCCT 8.0.2):
 
-- build123d's tests (its `main`, with the #1390 and #1597 markers removed and `TestFuseTangentPipes` added): 3486 passed, 11 xfailed; `TestFuseTangentPipes` passes all 128 cases. Unpatched: 3483 passed, 1 failed (`test_fuse_tangent_lofts`), 12 xfailed (one of them `test_cut_of_round_faces_across_a_cone_seam`), `TestFuseTangentPipes` not run. No other test changes its outcome.
+- build123d's tests (its `main`, with the #1390, #1597 and #1464 markers removed and `TestFuseTangentPipes` added): 3487 passed, 10 xfailed; `TestFuseTangentPipes` passes all 128 cases. Unpatched: 3483 passed, 1 failed (`test_fuse_tangent_lofts`), 12 xfailed (among them `test_cut_of_round_faces_across_a_cone_seam` and `test_cut_through_edge_of_ruled_face`), `TestFuseTangentPipes` not run. No other test changes its outcome.
 - OCCT's GTests as ported to nanocct (nanocct-tests, all 27 toolkit directories): 5896 passed, 10 skipped, the same tests as unpatched.
 - nanocct's own tests (`make test`): 1242 passed, 1 skipped; parallel 116 passed, 1 xfailed.

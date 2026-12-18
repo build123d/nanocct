@@ -1,0 +1,70 @@
+nanocct's patch to OCCT 8.0.2, under OCCT's licence:
+SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+IntPatch_ImpPrmIntersection.cxx, IsCoincide: after intersecting a quadric with a parametric surface, a walking line
+that coincides with a restriction line (a boundary isoline of the parametric surface lying on the quadric) is
+deleted. A point of the walking line counts as coinciding where it lies on the restriction line, or where the 2D
+segment from it to the restriction line is all intersection points: the point is then taken to lie in a tangent zone
+beside the restriction line. Where the walking line itself runs straight to the restriction line, that segment is a
+piece of the walking line, every point of it is an intersection point, and the line is deleted although nothing is
+tangent there.
+
+The case: a plane through a boundary edge of a bilinear ruled B-spline face (the loft between two skew lines,
+build123d #1464). The plane meets the face in that edge and in an interior ruling of the other family, which runs
+straight to the edge. The walking finds the ruling, IsCoincide deletes it, the section is the edge alone, and a cut
+by a solid with that plane as a face does nothing (common volume 0).
+
+The patch: before the tangent-zone test, the walking line is continued straight along its direction at the point (to
+its next point); if it passes the point's projection on the restriction line within the 2D tolerance the test uses,
+the line runs into the restriction line there and does not coincide with it. Points on the restriction line, and
+lines that do not run straight to it, are tested as before.
+
+Proof: the section of the plane through the edge has the ruling and the edge split where they meet (3 edges, before
+1); the plane through two interior rulings gives the same 4 edges as before; the cut of build123d's test removes
+18310.5, and cut plus common give the uncut solid to 0.001.
+
+diff --git a/src/ModelingAlgorithms/TKGeomAlgo/IntPatch/IntPatch_ImpPrmIntersection.cxx b/src/ModelingAlgorithms/TKGeomAlgo/IntPatch/IntPatch_ImpPrmIntersection.cxx
+index 120e0e10..28d353e2 100644
+--- a/src/ModelingAlgorithms/TKGeomAlgo/IntPatch/IntPatch_ImpPrmIntersection.cxx
++++ b/src/ModelingAlgorithms/TKGeomAlgo/IntPatch/IntPatch_ImpPrmIntersection.cxx
+@@ -20,6 +20,7 @@
+ #include <Adaptor3d_TopolTool.hxx>
+ #include <ElCLib.hxx>
+ #include <ElSLib.hxx>
++#include <gp_Vec2d.hxx>
+ #include <IntPatch_ArcFunction.hxx>
+ #include <IntPatch_RLine.hxx>
+ #include <IntPatch_RstInt.hxx>
+@@ -3866,6 +3867,32 @@ bool IsCoincide(IntPatch_TheSurfFunction&              theFunc,
+ 
+     const double aUl = aPmin.X(), aVl = aPmin.Y();
+ 
++    // Where the line itself runs straight to theArc (continued along its direction at
++    // aPloc it passes aPmin within theToler2D), the intermediate points are points of
++    // the line: they show no tangent zone, and the line does not coincide with theArc.
++    if (aNbPnts > 1)
++    {
++      double    aUn = 0.0, aVn = 0.0;
++      const int aNext = (aPtID < aNbPnts) ? aPtID + 1 : aPtID - 1;
++      if (isTheSurface1Using)
++      {
++        theLine->Point(aNext).ParametersOnS1(aUn, aVn);
++      }
++      else
++      {
++        theLine->Point(aNext).ParametersOnS2(aUn, aVn);
++      }
++      const gp_Vec2d aAlong(aPloc, gp_Pnt2d(aUn, aVn));
++      if (aAlong.Magnitude() > gp::Resolution())
++      {
++        const gp_Vec2d aToArc(aPloc, aPmin);
++        if (std::abs(aAlong.Normalized().Crossed(aToArc)) < theToler2D)
++        {
++          return false;
++        }
++      }
++    }
++
+     double aU, aV;
+     double dU = aUl - aUf, dV = aVl - aVf;
+     for (int i = 0; i < 7; i++)
