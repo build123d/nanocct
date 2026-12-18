@@ -10,6 +10,8 @@ The patches in this directory fix OCCT defects that build123d's tests show (`tes
 | 0004 | `BOPAlgo_PaveFiller_6.cxx` (`FilterPavesOnCurves`) | TKBO | build123d #1390 |
 | 0005 | `ProjLib_ComputeApprox.cxx` | TKGeomBase | build123d #1597 |
 | 0006 | `IntPatch_ImpPrmIntersection.cxx` | TKGeomAlgo | build123d #1464 |
+| 0007 | `ProjLib_ComputeApprox.cxx` | TKGeomBase | build123d #1351 |
+| 0008 | `BRepOffset_Tool.cxx`, `BRepOffset_MakeOffset.cxx` | TKOffset | build123d #1351 |
 
 ## build123d #1390: a fuse of two pipes that touch from inside loses a pipe
 
@@ -98,10 +100,35 @@ A box cut by two lofted slopes, then by a lofted ramp: the slope faces are bilin
 - **When it kicks in:** only in `IsCoincide`, only for a walking line against a restriction line, only at a point that is off the restriction line, and only where the line, continued straight from that point, reaches the restriction line at the point's projection.
 - **Why it does not break other cases:** points on the restriction line, and walking lines that do not run straight to it, are tested as before. Where the patch answers no, the old test's evidence was the walking line's own points, which say nothing about the surfaces beside it; a walking line in a genuine tangent zone that ran straight into the restriction line would now be kept, an extra edge rather than a lost one. The plane through two interior rulings gives the same 4 edges as before.
 
+## build123d #1351: the hollow of a loft between a profile and its offset fails
+
+A loft between a rounded rectangle and its offset by -1, hollowed by -1 with both end faces open (`offset` with openings, OCCT's `BRepOffsetAPI_MakeThickSolid`), fails with `BRepOffset_UnknownError`; so does the issue's own loft, whose corners are convex and concave. The corners of such a loft are cones. build123d's test is `test_loft_of_offset_profile`; it opens the two end faces (`group_by(Axis.Z)`), as the issue does: `filter_by(Axis.Z)` would also select the corner cones by their axis, and the remaining side faces would not form one shell.
+
+Two defects make it fail, both about the period of u on a periodic surface:
+
+1. While the offset faces are intersected, they have no edges of their own: their edges are kept in the offset's AsDes map until `MakeLoops` builds the faces. `BRepOffset_Tool`'s `PutInBounds`, which puts a new edge's pcurve into its face's bounds, took the bounds from those absent edges and worked on uninitialised values. Edges of one offset cone ended a period apart, `MakeLoops` built no face for it, the shell had free edges, `SelectShells` dropped it, and the thick solid failed.
+2. A side edge of a corner that lies exactly on the seam of its offset cone has its curve's points on either side of the seam, by a rounding. `ProjLib_ComputeApprox` took the cone's own parameter for a curve whose u stayed within [0, 2π], also where it reached the seam, and fitted the pcurve through the jumps between 0 and 2π.
+
+### 0007: a cone curve that reaches the seam is mapped into a window
+
+- **What it does:** projecting a curve that is not a conic onto a cone, `Function_SetUVBounds` decides from the curve's unwrapped u whether the approximation maps u into a window round the curve or takes the cone's own parameter. The patch takes the cone's own parameter only where the curve's u lies strictly inside (0, 2π), by `Precision::PConfusion()`; a curve that reaches 0 or 2π is mapped into a window centred on it, as a curve that crosses the seam already was.
+- **What it fixes:** the pcurve of a side edge on the seam of an offset cone came out with both ends at 2π and its middle near 0.2. With the loft turned so that a corner's seam falls on a side edge, the hollow failed, or (285 degrees) was valid but 19 per cent short.
+- **When it kicks in:** only for a cone, only for a curve that is not a conic, and only where the curve's unwrapped u reaches 0 or 2π without crossing out of [0, 2π].
+- **Why it does not break other cases:** a curve strictly inside one period is handled as before, and a curve that crosses the seam was mapped into a window before. The projections of #1597 (patch 0005) are unchanged.
+
+### 0008: the pcurves of offset faces in the period of their original face
+
+- **What it does:** 1. `FindPeriod` reports whether it found bounds, and `PutInBounds` leaves the pcurve as it is where there were none. 2. Before `MakeLoops` builds the loops of the join by arc, the pcurves of each offset face's edges, and of their split pieces, are moved by whole periods into the period of the original face. The window is the original face's, mapped onto the offset surface by projecting its middle point, as `BRepOffset::Surface` may turn the offset surface about its axis.
+- **What it fixes:** the edges of an offset face on a periodic surface ended in different periods, depending on uninitialised values; the face could not be built and the thick solid failed. With 0007, the test's loft and the issue's loft are hollowed.
+- **When it kicks in:** part 1 only where the face gives no bounds (an offset face before its loops are built); part 2 only in the join by arc, for an offset face made from a face (not the pipes and spheres made from edges and vertices), on a periodic surface, whose original face spans less than a whole period, and only for pcurves that are not seams.
+- **Why it does not break other cases:** where the face gives bounds, `PutInBounds` works as before, and the period it now aligns to is the one the face must lie in anyway. The generalization step below kept the shapes that worked before at their volumes.
+
+**Generalization** (0007 and 0008 together): the test's loft turned in 15 degree steps right round (24 positions), with corner radii 3 and 12, outward by +1, and the issue's loft: all valid; the turned lofts and the two radii 0.031 per cent above the loft minus a loft of the cavity, which is the wall's slant (before, all failed). A drafted extrusion, a straight extrusion, a filleted box (cylinders, spheres), a cylinder with a filleted rim (torus), a hemisphere, and outward offsets by arc of a box, a box with a hole and a cylinder, closed and with a face open, give the same volumes as before. Each part is needed: without part 2 of 0008, three positions and the issue's loft fail; without 0007, four positions fail and two more are valid but short; 0007 alone fixes none of the lofts. `Kind.INTERSECTION`, which gives an invalid shape for these lofts, is unchanged. The related defects #545 and #1469 (same test class) are not affected by these patches.
+
 ## Regression
 
-With all six patches (nanocct 8.0.2.3.dev0), test by test against the released nanocct 8.0.2.2 (unpatched OCCT 8.0.2):
+With all eight patches (nanocct 8.0.2.3.dev0), test by test against the released nanocct 8.0.2.2 (unpatched OCCT 8.0.2):
 
-- build123d's tests (its `main`, with the #1390, #1597 and #1464 markers removed and `TestFuseTangentPipes` added): 3487 passed, 10 xfailed; `TestFuseTangentPipes` passes all 128 cases. Unpatched: 3483 passed, 1 failed (`test_fuse_tangent_lofts`), 12 xfailed (among them `test_cut_of_round_faces_across_a_cone_seam` and `test_cut_through_edge_of_ruled_face`), `TestFuseTangentPipes` not run. No other test changes its outcome.
+- build123d's tests (its `main`, with the #1390, #1597, #1464 and #1351 markers removed, #1351's openings corrected, and `TestFuseTangentPipes` added): 3488 passed, 9 xfailed; `TestFuseTangentPipes` passes all 128 cases. Unpatched: 3483 passed, 1 failed (`test_fuse_tangent_lofts`), 12 xfailed (among them `test_cut_of_round_faces_across_a_cone_seam`, `test_cut_through_edge_of_ruled_face` and `test_loft_of_offset_profile`), `TestFuseTangentPipes` not run. No other test changes its outcome.
 - OCCT's GTests as ported to nanocct (nanocct-tests, all 27 toolkit directories): 5896 passed, 10 skipped, the same tests as unpatched.
 - nanocct's own tests (`make test`): 1242 passed, 1 skipped; parallel 116 passed, 1 xfailed.

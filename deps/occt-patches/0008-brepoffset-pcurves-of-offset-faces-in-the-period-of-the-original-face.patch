@@ -1,0 +1,211 @@
+nanocct's patch to OCCT 8.0.2, under OCCT's licence:
+SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+BRepOffset_Tool.cxx, PutInBounds, and BRepOffset_MakeOffset.cxx, MakeLoops: an offset face has no edges of its own
+until its loops are built; the edges made by the face/face intersections are kept for it in the offset's AsDes map.
+The pcurve of such an edge on an offset face of a periodic surface was put into the face's bounds by PutInBounds,
+which took them from FindPeriod: from the face's edges, of which there are none. The bounds were never set,
+PutInBounds read uninitialised values and moved the pcurve by any number of periods; where the edges of one offset
+face ended in different periods, MakeLoops built no face for it, the shell came out with free edges, SelectShells
+dropped it, and MakeThickSolid failed with BRepOffset_UnknownError.
+
+The case: the hollow of a loft between a rounded rectangle and its offset, both ends open (build123d #1351): the
+corners of the loft are cones, and three of the four offset cones had the pcurves of their side edges a period away
+from the rest; the hollow of the issue's own loft, with convex and concave corners, failed the same way.
+
+The patch: 1. FindPeriod tells whether it found bounds; where it found none, PutInBounds leaves the pcurve as it is.
+2. Before MakeLoops builds the loops (join by arc), the pcurves of each offset face's edges, and of their split
+pieces, are moved by whole periods into the period of the original face: the window is the original face's, mapped
+onto the offset surface by projecting its middle point, as the offset surface may be turned about its axis
+(BRepOffset::Surface). Offset faces made from an edge or a vertex (the pipes and spheres of the join by arc), seam
+edges, faces going round a whole period, and surfaces that are not periodic are left as they are.
+
+Proof (with patch 0007): the hollow of the test's loft turned in 15 degree steps right round (24 positions), with
+corner radii 3 and 12, outward, and the issue's loft: all valid; the turned lofts and the two radii 0.031 per cent
+above the loft minus a loft of the cavity, which is the wall's slant; before, all failed. A drafted extrusion, a
+straight extrusion, a filleted box (cylinders, spheres), a cylinder with a filleted rim (torus) and a hemisphere give
+the same volumes as before, and so do outward offsets by arc of a box, of a box with a hole and of a cylinder, closed
+and with a face open (pipes and spheres next to periodic faces). Without part 2 three of these positions and the
+issue's loft fail.
+
+diff --git a/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_MakeOffset.cxx b/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_MakeOffset.cxx
+index 75132843..e01f5250 100644
+--- a/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_MakeOffset.cxx
++++ b/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_MakeOffset.cxx
+@@ -48,6 +48,10 @@
+ #include <BRepOffset_Offset.hxx>
+ #include <BRepOffset_Tool.hxx>
+ #include <BRepTools.hxx>
++#include <BRepAdaptor_Surface.hxx>
++#include <Geom2d_Curve.hxx>
++#include <GeomAPI_ProjectPointOnSurf.hxx>
++#include <gp_Vec2d.hxx>
+ #include <BRepTools_Quilt.hxx>
+ #include <BRepTools_Substitution.hxx>
+ #include <BRepTools_WireExplorer.hxx>
+@@ -2986,6 +2990,92 @@ void BRepOffset_MakeOffset::Intersection2D(
+ #endif
+ }
+ 
++//=======================================================================
++// function : AlignPCurvesToOriginal
++// purpose  : Puts the pcurves of the edges of an offset face on a periodic surface into the
++//            period of its original face. While the loops are not built, the offset face has
++//            no edges of its own, and the edges made by the intersections get their pcurves
++//            in whatever period the projection gives. The window is the original face's,
++//            mapped onto the offset surface by projecting its middle point: the offset
++//            surface may be turned about its axis (BRepOffset::Surface).
++//=======================================================================
++static void AlignPCurvesToOriginal(const TopoDS_Face&                 theOffsetFace,
++                                   const TopoDS_Face&                 theOriginalFace,
++                                   const occ::handle<BRepAlgo_AsDes>& theAsDes,
++                                   const BRepAlgo_Image&              theImage)
++{
++  BRepAdaptor_Surface anOffset(theOffsetFace, false);
++  BRepAdaptor_Surface anOriginal(theOriginalFace, false);
++  double              aU1, aU2, aV1, aV2;
++  BRepTools::UVBounds(theOriginalFace, aU1, aU2, aV1, aV2);
++  // a face going round the whole period has no window to put the curves in
++  const bool isU = anOffset.IsUPeriodic() && anOriginal.IsUPeriodic()
++                   && (aU2 - aU1) < anOriginal.UPeriod() * (1. - Precision::Confusion());
++  const bool isV = anOffset.IsVPeriodic() && anOriginal.IsVPeriodic()
++                   && (aV2 - aV1) < anOriginal.VPeriod() * (1. - Precision::Confusion());
++  if (!isU && !isV)
++  {
++    return;
++  }
++  GeomAPI_ProjectPointOnSurf aProj(anOriginal.Value(0.5 * (aU1 + aU2), 0.5 * (aV1 + aV2)),
++                                   BRep_Tool::Surface(theOffsetFace));
++  if (!aProj.IsDone() || aProj.NbPoints() == 0)
++  {
++    return;
++  }
++  double aURef, aVRef;
++  aProj.LowerDistanceParameters(aURef, aVRef);
++
++  NCollection_List<TopoDS_Shape> anEdges;
++  for (NCollection_List<TopoDS_Shape>::Iterator anIt(theAsDes->Descendant(theOffsetFace));
++       anIt.More();
++       anIt.Next())
++  {
++    if (anIt.Value().ShapeType() != TopAbs_EDGE)
++    {
++      continue;
++    }
++    anEdges.Append(anIt.Value());
++    if (theImage.HasImage(anIt.Value()))
++    {
++      for (NCollection_List<TopoDS_Shape>::Iterator anItIm(theImage.Image(anIt.Value()));
++           anItIm.More();
++           anItIm.Next())
++      {
++        anEdges.Append(anItIm.Value());
++      }
++    }
++  }
++  BRep_Builder aBB;
++  for (NCollection_List<TopoDS_Shape>::Iterator anIt(anEdges); anIt.More(); anIt.Next())
++  {
++    const TopoDS_Edge& anEdge = TopoDS::Edge(anIt.Value());
++    if (BRep_Tool::IsClosed(anEdge, theOffsetFace))
++    {
++      continue; // a seam keeps its two pcurves
++    }
++    double                    aF, aL;
++    occ::handle<Geom2d_Curve> aC2d = BRep_Tool::CurveOnSurface(anEdge, theOffsetFace, aF, aL);
++    if (aC2d.IsNull())
++    {
++      continue;
++    }
++    const gp_Pnt2d aMid = aC2d->Value(0.5 * (aF + aL));
++    const double   aDU =
++      isU ? anOffset.UPeriod() * std::round((aURef - aMid.X()) / anOffset.UPeriod()) : 0.;
++    const double aDV =
++      isV ? anOffset.VPeriod() * std::round((aVRef - aMid.Y()) / anOffset.VPeriod()) : 0.;
++    if (aDU == 0. && aDV == 0.)
++    {
++      continue;
++    }
++    aBB.UpdateEdge(anEdge,
++                   occ::down_cast<Geom2d_Curve>(aC2d->Translated(gp_Vec2d(aDU, aDV))),
++                   theOffsetFace,
++                   BRep_Tool::Tolerance(anEdge));
++  }
++}
++
+ //=================================================================================================
+ 
+ void BRepOffset_MakeOffset::MakeLoops(
+@@ -3021,6 +3111,20 @@ void BRepOffset_MakeOffset::MakeLoops(
+   }
+   else
+   {
++    for (NCollection_List<TopoDS_Shape>::Iterator anIt(LF); anIt.More(); anIt.Next())
++    {
++      // an offset face made from an edge or a vertex (a pipe or a sphere of the join by
++      // arc) has no original face: it is left as it is
++      const TopoDS_Face& anOffsetFace = TopoDS::Face(anIt.Value());
++      if (myInitOffsetFace.IsImage(anOffsetFace)
++          && myInitOffsetFace.Root(anOffsetFace).ShapeType() == TopAbs_FACE)
++      {
++        AlignPCurvesToOriginal(anOffsetFace,
++                               TopoDS::Face(myInitOffsetFace.Root(anOffsetFace)),
++                               myAsDes,
++                               myImageOffset);
++      }
++    }
+     myMakeLoops.Build(LF, myAsDes, myImageOffset, myImageVV, aPS.Next(LF.Extent()));
+   }
+   if (!aPS.More())
+diff --git a/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_Tool.cxx b/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_Tool.cxx
+index cde0d94a..8494ea76 100644
+--- a/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_Tool.cxx
++++ b/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_Tool.cxx
+@@ -152,11 +152,14 @@ void BRepOffset_Tool::EdgeVertices(const TopoDS_Edge& E, TopoDS_Vertex& V1, Topo
+ 
+ //=================================================================================================
+ 
+-static void FindPeriod(const TopoDS_Face& F, double& umin, double& umax, double& vmin, double& vmax)
++// Returns false where the face gives no bounds: no edges (an offset face before its loops are
++// built), or no pcurve on the first one.
++static bool FindPeriod(const TopoDS_Face& F, double& umin, double& umax, double& vmin, double& vmax)
+ {
+ 
+   Bnd_Box2d       B;
+   TopExp_Explorer exp;
++  bool            isFound = false;
+   for (exp.Init(F, TopAbs_EDGE); exp.More(); exp.Next())
+   {
+     const TopoDS_Edge& E = TopoDS::Edge(exp.Current());
+@@ -165,7 +168,7 @@ static void FindPeriod(const TopoDS_Face& F, double& umin, double& umax, double&
+     const occ::handle<Geom2d_Curve> C = BRep_Tool::CurveOnSurface(E, F, pf, pl);
+     if (C.IsNull())
+     {
+-      return;
++      return isFound;
+     }
+     Geom2dAdaptor_Curve PC(C, pf, pl);
+     double              i, nbp = 20;
+@@ -186,7 +189,9 @@ static void FindPeriod(const TopoDS_Face& F, double& umin, double& umax, double&
+     PC.D0(pl, P);
+     B.Add(P);
+     B.Get(umin, vmin, umax, vmax);
++    isFound = true;
+   }
++  return isFound;
+ }
+ 
+ //=======================================================================
+@@ -215,7 +220,11 @@ static void PutInBounds(const TopoDS_Face& F, const TopoDS_Edge& E, occ::handle<
+     return;
+   }
+ 
+-  FindPeriod(F, umin, umax, vmin, vmax);
++  if (!FindPeriod(F, umin, umax, vmin, vmax))
++  {
++    // no bounds to put the curve in: it is aligned when the face's loops are built
++    return;
++  }
+ 
+   if (S->IsUPeriodic())
+   {
