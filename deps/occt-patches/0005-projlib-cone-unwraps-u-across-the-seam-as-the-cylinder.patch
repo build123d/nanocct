@@ -1,0 +1,67 @@
+nanocct's patch to OCCT 8.0.2, under OCCT's licence:
+SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+ProjLib_ComputeApprox.cxx, Function_SetUVBounds: to project a curve onto a cone it samples the curve and unwraps the
+u parameter across the seam, and the approximation maps u into the window that the extremes of the unwrapped values
+give. Two defects of the cone's unwrapping put that window across the curve, so that the pcurve jumps a period and is
+far from the edge; a boolean then raises the edge's tolerance to about the cone's diameter and silently does nothing.
+
+1. Where the seam is crossed, u has the old shift added, the shift changes, and it is added again: right on the first
+   crossing, a period off on the way back, which then counts as a further crossing. The cylinder's unwrapping in the
+   same function takes the old shift out first; the cone now does the same.
+2. Where the seam lies in the curve's first step, the start is taken on the seam's other side (u 2*pi or 0), but the
+   extremes keep the start's first value; they now move with it.
+
+The case: faces on a cone with a closed edge across the seam, the edge's curve not a conic (build123d #1597): the
+piece of the cone inside a cylinder standing on its seam. big - small cut nothing (area 28.4665 for 15.8627) and left
+the smaller face's edge with a tolerance of 19.6. A closed curve on a cone across the seam, projected with
+GeomProjLib::Curve2d from 8 start points round it: 3 of 8 wrong by 3.85 to 8.51.
+
+The patch: the two changes above, nothing else; the conics, and every curve whose samples do not cross the seam, are
+unwrapped as before.
+
+Proof: the 8 start points all within 1e-5 (as clear of the seam); the cut gives 15.8627 and leaves the edge's
+tolerance at 7.8e-7.
+
+diff --git a/src/ModelingData/TKGeomBase/ProjLib/ProjLib_ComputeApprox.cxx b/src/ModelingData/TKGeomBase/ProjLib/ProjLib_ComputeApprox.cxx
+index 543edac0..19685d45 100644
+--- a/src/ModelingData/TKGeomBase/ProjLib/ProjLib_ComputeApprox.cxx
++++ b/src/ModelingData/TKGeomBase/ProjLib/ProjLib_ComputeApprox.cxx
+@@ -377,6 +377,9 @@ static void Function_SetUVBounds(double&                               myU1,
+                 if (isFirst)
+                 {
+                   U1 = 2 * M_PI;
++                  // the first point is taken on this side of the seam: so are its bounds
++                  myU1 = U1;
++                  myU2 = U1;
+                 }
+                 else if (par + Step >= W2)
+                 {
+@@ -384,6 +387,8 @@ static void Function_SetUVBounds(double&                               myU1,
+                 }
+                 else
+                 {
++                  // back to the cone's own parameter: the new Delta is added once below
++                  U -= Delta;
+                   Delta -= 2 * M_PI;
+                 }
+               }
+@@ -404,6 +409,9 @@ static void Function_SetUVBounds(double&                               myU1,
+                 if (isFirst)
+                 {
+                   U1 = 0.0;
++                  // the first point is taken on this side of the seam: so are its bounds
++                  myU1 = U1;
++                  myU2 = U1;
+                 }
+                 else if (par + Step >= W2)
+                 {
+@@ -411,6 +419,8 @@ static void Function_SetUVBounds(double&                               myU1,
+                 }
+                 else
+                 {
++                  // back to the cone's own parameter: the new Delta is added once below
++                  U -= Delta;
+                   Delta += 2 * M_PI;
+                 }
+               }

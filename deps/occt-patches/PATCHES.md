@@ -8,6 +8,7 @@ The patches in this directory fix OCCT defects that build123d's tests show (`tes
 | 0002 | `BRepTools_WireExplorer.cxx` | TKBRep | build123d #1390 |
 | 0003 | `BOPAlgo_PaveFiller_6.cxx` (`PostTreatFF`) | TKBO | build123d #1390 |
 | 0004 | `BOPAlgo_PaveFiller_6.cxx` (`FilterPavesOnCurves`) | TKBO | build123d #1390 |
+| 0005 | `ProjLib_ComputeApprox.cxx` | TKGeomBase | build123d #1597 |
 
 ## build123d #1390: a fuse of two pipes that touch from inside loses a pipe
 
@@ -72,10 +73,23 @@ This table's check is stricter than build123d's test: it integrates the volume t
 - **When it kicks in:** only in `FilterPavesOnCurves`, only for a vertex the old rule removes from a curve, only if no initial tolerance was saved for it, and only where its tolerance plus the curve's tolerance reaches the point on the curve.
 - **Why it does not break other cases:** a vertex whose tolerance is reduced after the filter, and every curve beyond the vertex's reach, are treated as before. Where the patch keeps a vertex, the old code removed it from the curve although its unchanged tolerance still covered the point; the post treatment then united the curve's new end vertex with it anyway, so keeping it gives the curve the vertex it ends up with, without losing the edge on the way.
 
+## build123d #1597: a boolean of cone faces with a closed edge across the seam does nothing
+
+Two faces on the same cone, one of them with a closed edge (one edge, not a conic) across the cone's seam: the piece of the cone inside a cylinder standing on its seam. `big - small` returns `big` unchanged (area 28.4665 for 15.8627), without an error, and leaves the smaller face's edge with a tolerance of 19.6, about the cone's diameter. The same faces clear of the seam, and the same construction on a cylinder, are right. build123d's test is `test_cut_of_round_faces_across_a_cone_seam`.
+
+The cause is the projection of the edge onto the cone: projecting a closed curve across the seam with `GeomProjLib::Curve2d` from 8 start points round it gives 3 pcurves wrong by 3.85 to 8.51; the same curve clear of the seam is right from every start point.
+
+### 0005: the cone unwraps u across the seam as the cylinder does
+
+- **What it does:** `ProjLib_ComputeApprox` projects a curve that is not a conic onto a cone by approximating the function that maps curve points to the cone's (u, v); `Function_SetUVBounds` picks the 2π window that u is mapped into, from the extremes of u sampled along the curve and unwrapped across the seam. The patch changes two lines of the cone's unwrapping: where the seam is crossed, the old shift is taken out of u before the new one is added, as the cylinder's unwrapping in the same function does; and where the seam lies in the curve's first step, the extremes move with the start when it is taken on the seam's other side.
+- **What it fixes:** the cone added the shift twice: right on the first crossing, a period off on the way back, which then counted as a further crossing. The extremes, and the window centred between them, came out wrong, and depending on where the curve starts the window cut through the curve: the pcurve jumps a period and is far from the edge, and the boolean raises the edge's tolerance to cover it and cuts nothing. A curve that crosses the seam in its first step (the projection from the start at 90 degrees, which starts on the seam) kept the start's first value as an extreme, with the same effect.
+- **When it kicks in:** only for a cone, only for a curve that is not a conic (the conics take another branch), and only where its samples cross the seam: a crossing after the first step, or one in the first step.
+- **Why it does not break other cases:** a curve whose samples do not cross the seam is unwrapped as before, and so is the first crossing of any curve (the old shift is zero there). On later crossings the cone now computes what the cylinder's unwrapping computes. The end-of-curve protection is unchanged.
+
 ## Regression
 
-With all four patches (nanocct 8.0.2.3.dev0), test by test against the released nanocct 8.0.2.2 (unpatched OCCT 8.0.2):
+With all five patches (nanocct 8.0.2.3.dev0), test by test against the released nanocct 8.0.2.2 (unpatched OCCT 8.0.2):
 
-- build123d's tests (its `main`, with the #1390 marker removed and `TestFuseTangentPipes` added): 3485 passed, 12 xfailed; `TestFuseTangentPipes` passes all 128 cases. Unpatched: 3483 passed, 1 failed (`test_fuse_tangent_lofts`), 12 xfailed, `TestFuseTangentPipes` not run. No other test changes its outcome.
+- build123d's tests (its `main`, with the #1390 and #1597 markers removed and `TestFuseTangentPipes` added): 3486 passed, 11 xfailed; `TestFuseTangentPipes` passes all 128 cases. Unpatched: 3483 passed, 1 failed (`test_fuse_tangent_lofts`), 12 xfailed (one of them `test_cut_of_round_faces_across_a_cone_seam`), `TestFuseTangentPipes` not run. No other test changes its outcome.
 - OCCT's GTests as ported to nanocct (nanocct-tests, all 27 toolkit directories): 5896 passed, 10 skipped, the same tests as unpatched.
 - nanocct's own tests (`make test`): 1242 passed, 1 skipped; parallel 116 passed, 1 xfailed.
