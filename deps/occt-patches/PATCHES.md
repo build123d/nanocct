@@ -1,0 +1,81 @@
+# nanocct's patches to OCCT 8.0.2
+
+The patches in this directory fix OCCT defects that build123d's tests show (`tests/test_occt_defects.py` and `tests/test_direct_api/test_shape.py` in build123d). `deps/fetch-occt-src.sh` calls `deps/patch-occt.sh`, which applies every `*.patch` here to `deps/occt-src` in the order of their names and stamps the set's hash into the checkout's `.git`: a tree patched with another set stops the build. Each patch file starts with its own description; this page puts them side by side per defect. The patches are under OCCT's licence (LGPL-2.1-only WITH OCCT-exception-1.0).
+
+| Patch | Files | Toolkit | Defect |
+|---|---|---|---|
+| 0001 | `BOPAlgo_WireSplitter_1.cxx`, `IntTools_WLineTool.cxx` | TKBO | build123d #1390 |
+| 0002 | `BRepTools_WireExplorer.cxx` | TKBRep | build123d #1390 |
+| 0003 | `BOPAlgo_PaveFiller_6.cxx` (`PostTreatFF`) | TKBO | build123d #1390 |
+| 0004 | `BOPAlgo_PaveFiller_6.cxx` (`FilterPavesOnCurves`) | TKBO | build123d #1390 |
+
+## build123d #1390: a fuse of two pipes that touch from inside loses a pipe
+
+Two lofted or swept pipes whose bases touch from inside: a small pipe (radius 10) inside a large one (radius 20), the base circles tangent at one point. Where the seam of a pipe lies at that touching point, the fuse loses one of the pipes, or the whole small pipe, without an error (the solid builder leaves its faces unused), or the intersection of the two side faces fails with an exception. build123d's test is `test_fuse_tangent_lofts`.
+
+The check behind the numbers below turns the profile circle of each pipe to 0, 90, 180 and 270 degrees, which moves its seam (16 positions), and fuses the pipes in both orders with build123d's `fuse` and `+`. A position counts only if both orders give a valid solid with the expected volume.
+
+build123d's `loft` and `sweep` return a `Part`, and `+` on a `Part` fuses with a fuzzy value of 1e-6 (`TOLERANCE`); `+` on a `Solid` and `fuse` fuse without one. The two paths give different results.
+
+build123d's test `TestFuseTangentPipes` (`tests/test_direct_api/test_shape.py`) runs all 16 positions, both orders and both paths, for swept and lofted pipes (128 cases): each fuse must be valid and its `.volume` within 100 mm³ of the fuse with both seams turned 90 degrees. With 0001 to 0004 all 128 cases pass.
+
+**Part path** (the pipes as `loft` and `sweep` return them, `+`): with 0001 to 0003 swept 16 of 16 positions, lofted 15 of 16; the lofted pipes with seams at 0/90 lose the large pipe when the small one is the argument. With 0004 lofted 16 of 16.
+
+**Solid path** (the pipes taken as `Solid` with `.solid()`):
+
+| OCCT | swept: fuse / `+` | lofted: fuse / `+` |
+|---|---|---|
+| 8.0.2, unpatched | 9 / 9 of 16 | 9 / 9 of 16 |
+| with 0001 | 15 / 15 of 16 | 13 / 13 of 16 |
+| with 0001 + 0002 | 16 / 16 of 16 | 13 / 13 of 16 |
+| with 0001 + 0002 + 0003 | 16 / 16 of 16 | 14 / 14 of 16 |
+| with 0001 to 0004 | 16 / 16 of 16 | 14 / 14 of 16 |
+
+This table's check is stricter than build123d's test: it integrates the volume to a relative error of 1e-9 and allows lofted pipes 1.1 to 1.3 mm³ below the volume of the ideal tubes. The two lofted positions it counts as failing (seams 90/180 and 270/180) give valid solids in both orders, 1.282 to 1.314 mm³ below the ideal tubes, and pass build123d's test. A plain OCCT fuse of the lofts at 0/0 gives an invalid planar cap (the two base circles share the touching vertex); build123d's clean repairs it, so build123d's fuse and `+` pass there, and neither 0003 nor 0004 changes it.
+
+### 0001: a seam vertex within its tolerance, and a walking point on the boundary
+
+0001 fixes two defects, both in TKBO.
+
+**Part 1, `BOPAlgo_WireSplitter_1.cxx`**
+
+- **What it does:** when the face builder walks along the edges of a split face and comes back to a vertex on a seam (closed) edge, the loop counts as closed only if the point it came back to and the vertex's point lie within twice the surface's resolution of the vertex tolerance, in u and in v. The patch accepts the two points also where they lie within twice the vertex's tolerance over the surface's speed at that point, in u and in v (new function `IsSameLocally`). Along a direction the surface does not move in there (a pole) only the resolution counts.
+- **What it fixes:** on a B-spline surface the resolution is an estimate for the whole surface and can be far smaller than the vertex's tolerance on the face at the vertex. The walk that does come back within the vertex's tolerance is rejected, the side face of the pipe with the seam at the touching point stays unsplit, and the solid builder drops the other pipe's pieces. In the swept case the vertex's point and the walk's end lie 2.55e-6 apart in v against an accepted 1.81e-6.
+- **When it kicks in:** only in the face builder's path building, at a vertex of a closed (seam) edge, when the walk is back at the same vertex, the two points already lie within twice the vertex's 2D tolerance (the larger of its tolerance and its u and v resolutions), and the resolution check rejects them.
+- **Why it does not break other cases:** it only accepts what the old check rejected, and only points that lie within twice the vertex's tolerance on the face; points that close are one vertex by OCCT's tolerance rule. The outer check, which stays as it was, still bounds the accepted distance. The old check is evaluated first and decides as before wherever it accepts.
+
+**Part 2, `IntTools_WLineTool.cxx`**
+
+- **What it does:** `FindPoint` looks for the point where a walking line of a face/face intersection leaves the parameter box. When the last walking point lies on a boundary of the box itself, the vector to that boundary is null; the patch takes that point as the point where the line meets the boundary instead of computing an angle to the null vector.
+- **What it fixes:** `gp_Vec2d::Angle` raised `gp_VectorWithNullMagnitude` for the null vector, the face/face intersection failed (`BOPAlgo_AlertIntersectionOfPairOfShapesFailed`) and the fuse lost a pipe. Seen with swept pipes, seams at 180/180, the large pipe as the argument.
+- **When it kicks in:** only for a vector of squared length up to `gp::Resolution()`, that is of length up to about 1.5e-154 in the face's parameters.
+- **Why it does not break other cases:** for a vector of length up to `gp::Resolution()` (about 2.2e-308) the old code raised the exception, so no result that worked changes there. Between that and about 1.5e-154 the old code computed an angle from a vector at the limit of double precision; the patch takes the point as on the boundary, as it lies on it within any tolerance.
+
+### 0002: the next edge within the vertex's tolerance on the face
+
+- **What it does:** `BRepTools_WireExplorer::Next` picks the edge that leaves the current vertex: one whose start lies within the wire's room of the vertex in u and in v (the surface's resolution of the largest vertex tolerance, on a B-spline surface from the surface's speed at one point). Where that search finds no edge, the patch searches a second time with the vertex's own room at the point: twice its tolerance over the surface's speed along u or v there (new function `LocalTolerances`). Along a direction the surface does not move in (a pole) the wire's room stays.
+- **What it fixes:** on a B-spline surface the wire's room can be far smaller than the vertex's tolerance on the face at the vertex. No edge is found, the explorer stops ("probably unclosed in 2d space wire"), `IntTools_FClass2d` takes the wire for a hole, the face builder drops the split face's outer piece as a hole without a growth, and the solid builder leaves the other pipe's faces unused. Seen with swept pipes, seams at 90/180, the small pipe as the argument: at the seam vertex (tolerance 1.07e-5) the right edge starts 6.1e-6 away in v, the wire's room is 3.2e-6, the vertex's own room there 1.2e-5.
+- **When it kicks in:** only where the first search finds no edge, and only if the vertex's own room is wider than the wire's room in u or in v.
+- **Why it does not break other cases:** where the first search finds an edge, nothing changes. Where it finds none, the old code ended the walk with a null edge; the second search only finds an edge whose start lies within twice the vertex's tolerance on the face, which is the same vertex by OCCT's tolerance rule.
+
+### 0003: pieces of split section edges lie on both faces
+
+- **What it does:** after the face/face intersections, `BOPAlgo_PaveFiller::PostTreatFF` fuses the new section edges with each other and with the edges they touch, and puts a section edge that this fuse splits into its section curve as its pieces. The patch puts such a piece into the curve only if it lies on both faces: the check `MakeBlocks` makes for every pave block of a section curve (`IntTools_Context::IsValidBlockForFaces`, new function `IsValidSplitForFaces`).
+- **What it fixes:** the pieces of that split come after the check `MakeBlocks` makes and went in unchecked. Lofted pipes, seams at 0/180, the large pipe as the argument: the end of a section curve runs 0.84 µm along the base circle, up to 2.8e-5 below the base plane and outside both side faces (edge tolerance 5e-6). The fuse of the section edges cuts it off where it meets the circle again; the piece is 2.8e-5 from the circle piece between the same two vertices, so the two stay separate edges. One split face takes the piece, its neighbours take the circle piece, the piece belongs to one face only, the small pipe's shell stays open and the solid builder drops the whole small pipe.
+- **When it kicks in:** only for a new section edge that the fuse in `PostTreatFF` splits into more than one piece, and only for a piece that is not a common block with another edge.
+- **Why it does not break other cases:** a section edge the fuse does not split, the pieces in common blocks, and existing edges are taken as before. A piece is left out only if it fails the check `MakeBlocks` already applies to every pave block before the fuse; such a piece would have been left out there had the curve been split at that point already.
+
+### 0004: a vertex whose tolerance stays is kept on the curves it reaches
+
+- **What it does:** `BOPAlgo_PaveFiller::FilterPavesOnCurves` removes a vertex from a section curve it was put on when the vertex lies far from that curve and beside its end while it lies close to another curve of the same face/face intersection (farther than ten times the larger of the curve's tolerance and its distance to the nearest curve, projected at a flat angle). It then reduces the vertex's tolerance to the largest distance it keeps, but only where `MakeBlocks` saved the vertex's initial tolerance. The patch keeps a vertex whose tolerance is not reduced (no initial value saved) on every curve that its tolerance and the curve's tolerance reach.
+- **What it fixes:** a vertex whose tolerance was raised before `MakeBlocks` keeps that tolerance after its removal and still reaches the curve. The curve's ends get new vertices inside its tolerance, the fuse of the section edges in `PostTreatFF` unites them with it, a curve whose two ends both lie inside it loses its edge as a micro edge, the face stays whole and the solid builder drops a solid, without an alert. Lofted pipes, seams at 0/90, the small pipe as the argument, build123d's `+` on a `Part` (fuzzy value 1e-6): the edge/face intersection of a base circle with the other pipe's side face, which touch tangentially, raises the vertex at the touching point to a tolerance of 1.09e-3. With the fuzzy value a short section curve starts exactly at that vertex, so the vertex is removed from the 98 mm section loop whose ends lie 1.09e-3 from it; the loop is lost and so is the large pipe. Without the fuzzy value that curve starts 2.2e-4 away, the vertex stays on the loop and the fuse is right.
+- **When it kicks in:** only in `FilterPavesOnCurves`, only for a vertex the old rule removes from a curve, only if no initial tolerance was saved for it, and only where its tolerance plus the curve's tolerance reaches the point on the curve.
+- **Why it does not break other cases:** a vertex whose tolerance is reduced after the filter, and every curve beyond the vertex's reach, are treated as before. Where the patch keeps a vertex, the old code removed it from the curve although its unchanged tolerance still covered the point; the post treatment then united the curve's new end vertex with it anyway, so keeping it gives the curve the vertex it ends up with, without losing the edge on the way.
+
+## Regression
+
+With all four patches (nanocct 8.0.2.3.dev0), test by test against the released nanocct 8.0.2.2 (unpatched OCCT 8.0.2):
+
+- build123d's tests (its `main`, with the #1390 marker removed and `TestFuseTangentPipes` added): 3485 passed, 12 xfailed; `TestFuseTangentPipes` passes all 128 cases. Unpatched: 3483 passed, 1 failed (`test_fuse_tangent_lofts`), 12 xfailed, `TestFuseTangentPipes` not run. No other test changes its outcome.
+- OCCT's GTests as ported to nanocct (nanocct-tests, all 27 toolkit directories): 5896 passed, 10 skipped, the same tests as unpatched.
+- nanocct's own tests (`make test`): 1242 passed, 1 skipped; parallel 116 passed, 1 xfailed.

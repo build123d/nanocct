@@ -36,3 +36,4 @@ else
     echo "OCCT $TAG cloned into $SRC"
 fi
 test -f "$SRC/CMakeLists.txt"
+"$HERE/patch-occt.sh"

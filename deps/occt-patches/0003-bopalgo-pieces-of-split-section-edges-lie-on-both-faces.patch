@@ -1,0 +1,69 @@
+nanocct's patch to OCCT 8.0.2, under OCCT's licence:
+SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+BOPAlgo_PaveFiller::PostTreatFF: the section edges of the face/face intersections are fused with each other and with
+the edges they touch, and a section edge that this fuse splits goes into the section curve as its pieces. MakeBlocks
+keeps a pave block of a section curve only where it lies on both faces (IntTools_Context::IsValidBlockForFaces), but
+the pieces of this split come after that check and go in unchecked. A piece that leaves the faces then splits them:
+where it and a boundary edge join the same two vertices without forming a common block, one split face takes the
+piece, its neighbours take the boundary edge, the piece belongs to one face only, the shell stays open and the solid
+builder leaves that solid's faces unused.
+
+The case: two lofted pipes whose bases touch from inside, the smaller pipe's seam at the touching point, the larger
+pipe as the argument (build123d #1390, seams turned 0 and 180 degrees): the end of a section curve runs 0.84 um along
+the base circle, up to 2.8e-5 below the base plane and outside both side faces (edge tolerance 5e-6). The fuse of the
+section edges cuts it off where it meets the circle again; the piece is 2.8e-5 from the circle piece between the same
+vertices, so the two stay separate edges, and the smaller pipe is lost.
+
+The patch: a piece of a section edge that the fuse split into more pieces, and that is not a common block, goes into
+the section curve only if it passes MakeBlocks' check. A section edge the fuse does not split, and the pieces in
+common blocks, are taken as before.
+
+Proof (the pipes of #1390, both swept and lofted, the seams turned to 16 positions, both orders, the pipes taken as
+Solid, with patches 0001 and 0002): lofted, build123d's fuse and + 13 of 16 positions without this patch, 14 of 16
+with it; swept 16 of 16 in both.
+
+diff --git a/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx b/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx
+index d25c05d7..0578717f 100644
+--- a/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx
++++ b/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx
+@@ -1177,6 +1177,29 @@ void BOPAlgo_PaveFiller::MakeSDVerticesFF(
+ 
+ //=================================================================================================
+ 
++// A piece of a section edge, made where the fuse of the section edges splits it, lies on both
++// faces: the check MakeBlocks makes for the pave blocks of the section curve.
++static bool IsValidSplitForFaces(const occ::handle<BOPDS_PaveBlock>&  thePiece,
++                                 const BOPDS_Curve&                   theNC,
++                                 const BOPDS_InterfFF&                theFF,
++                                 const BOPDS_PDS&                     theDS,
++                                 const occ::handle<IntTools_Context>& theContext)
++{
++  int nF1, nF2;
++  theFF.Indices(nF1, nF2);
++  double aT1, aT2;
++  thePiece->Range(aT1, aT2);
++  const double aTolR3D = std::max(theNC.Tolerance(), theNC.TangentialTolerance());
++  return theContext->IsValidBlockForFaces(aT1,
++                                          aT2,
++                                          theNC.Curve(),
++                                          TopoDS::Face(theDS->Shape(nF1)),
++                                          TopoDS::Face(theDS->Shape(nF2)),
++                                          aTolR3D);
++}
++
++//=================================================================================================
++
+ void BOPAlgo_PaveFiller::PostTreatFF(
+   NCollection_IndexedDataMap<TopoDS_Shape, BOPDS_CoupleOfPaveBlocks, TopTools_ShapeMapHasher>&
+     theMSCPB,
+@@ -1660,7 +1683,8 @@ void BOPAlgo_PaveFiller::PostTreatFF(
+               (*pPBC)->SetOriginalEdge(aPB1->OriginalEdge());
+               aDMExEdges.ChangeFind(aPB1).Append(*pPBC);
+             }
+-            else
++            else if (aNbLPBx == 1 || aPDS->IsCommonBlock(aPBRx)
++                     || IsValidSplitForFaces(aPBx, aNC, aFF, myDS, myContext))
+             {
+               aLPBC.Append(*pPBC);
+             }

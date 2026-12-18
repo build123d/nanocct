@@ -8,6 +8,8 @@ import re
 import tomllib
 from pathlib import Path
 
+from packaging.version import Version
+
 ROOT = Path(__file__).parents[1]
 PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text())
 
@@ -44,9 +46,10 @@ def shipped_texts() -> list[Path]:
 
 def test_nanocct_version_starts_with_the_pinned_occt():
     version = PYPROJECT["project"]["version"]
-    parts = version.split(".")
-    assert len(parts) == 4, f"nanocct's version is the OCCT version and a counter, got {version}"
-    assert ".".join(parts[:3]) == pinned_occt(), (
+    # PEP 440: the release numbers, then an optional development suffix (8.0.2.3.dev0 before 8.0.2.3 is released)
+    release = Version(version).release
+    assert len(release) == 4, f"nanocct's version is the OCCT version and a counter, got {version}"
+    assert ".".join(map(str, release[:3])) == pinned_occt(), (
         f"pyproject.toml version {version} does not start with the OCCT pinned in deps/fetch-occt-src.sh"
         f" ({pinned_occt()})")
 

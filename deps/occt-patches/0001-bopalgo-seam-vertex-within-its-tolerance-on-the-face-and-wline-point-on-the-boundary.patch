@@ -1,0 +1,133 @@
+nanocct's patch to OCCT 8.0.2, under OCCT's licence:
+SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+A fuse of two solids that touch from inside along a tangent contact loses one of them, or gives an invalid solid,
+where a seam vertex of one lies at the tangent point (two lofted or swept pipes whose bases touch from inside, the
+seam of the smaller one at the touching point). Two defects of the boolean:
+
+1. BOPAlgo_WireSplitter_1.cxx, Path: at a vertex on a closed (seam) edge, a loop closes only where the point the walk
+   came back to and the vertex's point lie within twice the surface's resolution of the vertex's tolerance, in u
+   and in v. On B-spline surfaces the resolution is an estimate for the whole surface, far smaller than the
+   tolerance over the surface's speed at the point: the walk is rejected although it lies within the vertex's
+   tolerance, the face stays unsplit or the walk goes on a wrong way, and the solid builder leaves faces unused.
+   The patch: where the resolution takes them for two points, they are one where they lie within twice the
+   vertex's tolerance on the face there (IsSameLocally).
+2. IntTools_WLineTool.cxx, FindPoint: a walking point that lies exactly on the parameter box's boundary gives a null
+   vector, gp_Vec2d::Angle raises gp_VectorWithNullMagnitude and the face/face intersection fails
+   (BOPAlgo_AlertIntersectionOfPairOfShapesFailed). The patch: such a point is itself the point where the line meets
+   the boundary.
+
+Proof (build123d #1390, two pipes, the seam turned to 16 positions, both orders, build123d's fuse and + on the pipes
+taken as Solid): 9 of 16 positions without the patch, for swept and lofted pipes; with it 15 of 16 swept and 13 of 16
+lofted. Patch 0002 fixes the remaining swept position, patch 0003 one more lofted one.
+
+diff --git a/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_WireSplitter_1.cxx b/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_WireSplitter_1.cxx
+--- a/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_WireSplitter_1.cxx
++++ b/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_WireSplitter_1.cxx
+@@ -12,6 +12,7 @@
+ // Alternatively, this file may be used under the terms of Open CASCADE
+ // commercial license or contractual agreement.
+ 
++#include <algorithm>
+ #include <BOPAlgo_WireEdgeSet.hxx>
+ #include <BOPAlgo_WireSplitter.hxx>
+ #include <BOPTools_AlgoTools2D.hxx>
+@@ -23,7 +24,9 @@
+ #include <Geom2dInt_GInter.hxx>
+ #include <GeomAdaptor_Surface.hxx>
+ #include <gp_Dir2d.hxx>
++#include <gp_Pnt.hxx>
+ #include <gp_Pnt2d.hxx>
++#include <gp_Vec.hxx>
+ #include <gp_Vec2d.hxx>
+ #include <IntRes2d_Domain.hxx>
+ #include <IntRes2d_IntersectionPoint.hxx>
+@@ -87,6 +90,11 @@
+ static double UTolerance2D(const TopoDS_Vertex& aV, const BRepAdaptor_Surface& aGAS);
+ static double VTolerance2D(const TopoDS_Vertex& aV, const BRepAdaptor_Surface& aGAS);
+ 
++static bool IsSameLocally(const TopoDS_Vertex&       aV,
++                          const BRepAdaptor_Surface& aGAS,
++                          const gp_Pnt2d&            aP1,
++                          const gp_Pnt2d&            aP2);
++
+ static void RefineAngles(const TopoDS_Face& myFace,
+                          NCollection_IndexedDataMap<TopoDS_Shape,
+                                                     NCollection_List<BOPAlgo_EdgeInfo>,
+@@ -459,7 +467,9 @@
+               double aTolU = 2. * UTolerance2D(aVb, aGAS);
+               double aTolV = 2. * VTolerance2D(aVb, aGAS);
+               //
+-              if ((udist > aTolU) || (vdist > aTolV))
++              // Where the surface's resolution takes them for two points, they are one where they lie within the
++              // vertex's tolerance on the face there (IsSameLocally)
++              if (((udist > aTolU) || (vdist > aTolV)) && !IsSameLocally(aVb, aGAS, aPaPrev, aPb))
+               {
+                 anIsSameV2d = false;
+               }
+@@ -898,6 +908,37 @@
+   const double anVr    = aGAS.VResolution(aTolV3D);
+   //
+   return anVr;
++}
++
++//=================================================================================================
++
++// Whether two points of a vertex in the face's parameters lie within twice the vertex's tolerance
++// of each other on the face at the second one: in u and in v, twice the tolerance over the surface's
++// speed along u or v there. The surface's resolution, which the callers check first, is an estimate
++// for the whole surface and can be far smaller than that on a B-spline surface. Along a direction
++// the surface does not move in there (a pole) only the resolution counts.
++bool IsSameLocally(const TopoDS_Vertex&       aV,
++                   const BRepAdaptor_Surface& aGAS,
++                   const gp_Pnt2d&            aP1,
++                   const gp_Pnt2d&            aP2)
++{
++  const double aTolV3D = BRep_Tool::Tolerance(aV);
++  double       aTolU   = aGAS.UResolution(aTolV3D);
++  double       aTolV   = aGAS.VResolution(aTolV3D);
++  gp_Pnt       aP;
++  gp_Vec       aD1U, aD1V;
++  aGAS.D1(aP2.X(), aP2.Y(), aP, aD1U, aD1V);
++  const double aSpeedU = aD1U.Magnitude();
++  const double aSpeedV = aD1V.Magnitude();
++  if (aSpeedU > aTolV3D)
++  {
++    aTolU = std::max(aTolU, aTolV3D / aSpeedU);
++  }
++  if (aSpeedV > aTolV3D)
++  {
++    aTolV = std::max(aTolV, aTolV3D / aSpeedV);
++  }
++  return std::abs(aP1.X() - aP2.X()) <= 2. * aTolU && std::abs(aP1.Y() - aP2.Y()) <= 2. * aTolV;
+ }
+ 
+ //=================================================================================================
+diff --git a/src/ModelingAlgorithms/TKBO/IntTools/IntTools_WLineTool.cxx b/src/ModelingAlgorithms/TKBO/IntTools/IntTools_WLineTool.cxx
+--- a/src/ModelingAlgorithms/TKBO/IntTools/IntTools_WLineTool.cxx
++++ b/src/ModelingAlgorithms/TKBO/IntTools/IntTools_WLineTool.cxx
+@@ -457,13 +457,20 @@
+       {
+         acurvec.Reverse();
+       }
++      // The last point lies on this boundary itself (no offset): it is the point where the line meets the
++      // boundary; the angle to a null vector is not defined (gp_Vec2d::Angle raised gp_VectorWithNullMagnitude
++      // and the face/face intersection failed)
++      const bool isOnBoundary = acurvec.SquareMagnitude() <= gp::Resolution();
+ 
+-      double aDotX, anAngleX;
++      double aDotX = 0., anAngleX = 0.;
+       //
+-      aDotX    = aVec.Dot(acurvec);
+-      anAngleX = aVec.Angle(acurvec);
++      if (!isOnBoundary)
++      {
++        aDotX    = aVec.Dot(acurvec);
++        anAngleX = aVec.Angle(acurvec);
++      }
+       //
+-      if (aDotX > 0. && fabs(anAngleX) < Precision::PConfusion())
++      if (isOnBoundary || (aDotX > 0. && fabs(anAngleX) < Precision::PConfusion()))
+       {
+         if ((i % 2) == 0)
+         {
