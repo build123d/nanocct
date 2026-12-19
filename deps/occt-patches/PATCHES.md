@@ -14,6 +14,8 @@ The patches in this directory fix OCCT defects that build123d's tests show (`tes
 | 0008 | `BRepOffset_Tool.cxx`, `BRepOffset_MakeOffset.cxx` | TKOffset | build123d #1351 |
 | 0009 | `BRepOffset_Tool.cxx` (`ExtentEdge`) | TKOffset | build123d #1469, #545 |
 | 0010 | `TopOpeBRepBuild_PaveSet.cxx` | TKBool | build123d #955 |
+| 0011 | `GeomFill_GuideTrihedronAC.cxx` (`D2`, binormal) | TKGeomAlgo | build123d #1474 (upstream fix, OCCT #1863) |
+| 0012 | `GeomFill_GuideTrihedronAC.cxx` (`D2`, guide parameter) | TKGeomAlgo | build123d #1474 (collateral finding) |
 
 ## build123d #1390: a fuse of two pipes that touch from inside loses a pipe
 
@@ -157,10 +159,32 @@ Both fillets end on the front face of the block, 1.867 below its top edge, where
 
 **Generalization:** the fillet of the issue at radii from 0.5 to 8: below 1.90 the same volumes as before; from 1.90 valid, each to 0.001 of the input plus the two single fillets (before, all invalid). The edges added in reverse order, the mirror image, other angles of the block, a narrower filling, a chamfer of 3 and all ten interior edges together: valid (before, invalid); a chamfer of 1.5 unchanged. A rib on a plate 8 thick, its front face vertical up to a height h and slanted above, two fillets at its foot: unpatched they fail above a radius of h - 8 (checked on both sides at h 12 and 10, above it at h 20 and 9); with the patch all are valid with the volume of the single fillets added; a rib with a vertical front (one face) is unchanged; a chamfer of 5 on the rib is fixed too. Fillets and chamfers of boxes, of a box with holes and of L and cross blocks give the same volumes as before.
 
+## build123d #1474: a sweep with a guide has the wrong shape
+
+A 6 x 6 square swept 30 along a line with a guide line parallel to it, 6 away (`Solid.sweep_multi(..., guide=...)`, which calls `BRepOffsetAPI_MakePipeShell::SetMode(guide, true)`: an auxiliary spine with curvilinear equivalence), gives a valid solid of 1068.005 instead of 1080: its sides bulge out to y = +-3.166. The trihedron of this mode, `GeomFill_GuideTrihedronAC`, gives the sweep's approximation wrong second derivatives. build123d's test is `test_sweep_with_guide`; its `test_sweep_multi` asserts the volume of a guided sweep too, which with the patches is 23.785 (before 23.775) and is tested again with 23.78, its earlier value (at two places, the unpatched 23.775 passes it too).
+
+### 0011: the second derivative of the guide trihedron's binormal
+
+- **What it does:** for the unit binormal b = TN / |TN| the second derivative has the term -(|DTN|^2 + b.D2TN) b; `D2` used `TN.SquareMagnitude()`, which is 1 as TN is already normalized, in place of `DTN.SquareMagnitude()`. The patch is the upstream fix of OCCT issue #1681, pull request #1863 (merged into OCCT's `IR` branch), unchanged; once nanocct's OCCT contains it, this patch is dropped.
+- **What it fixes:** D2 was wrong by 79% to 100% for every guide and path checked against central differences of D1; with the patch it agrees to 3.4e-9 on a path of one edge.
+- **When it kicks in:** only in `GeomFill_GuideTrihedronAC::D2`, the trihedron of a sweep with a guide and curvilinear equivalence (`BRepFill_PipeShell`, `GeomFill_Pipe`); build123d's `guide` uses it.
+- **Why it does not break other cases:** the line computes the term the derivative of a unit vector has; the trihedrons of all other sweep modes (Frenet, corrected Frenet, fixed, binormal, a guide without curvilinear equivalence) do not use it.
+
+### 0012: the second derivative of the guide parameter on a path of several edges
+
+A collateral finding of build123d #1474: found while checking patch 0011, not part of the upstream fix.
+
+- **What it does:** on a path of several edges each edge maps onto its part [Orig1, Orig2] of the guide (`BRepFill_ACRLaw`), and the guide parameter moves with dtG/dt = (Orig2 - Orig1) * (Lguide / L) * |To| / |TG|. In its second derivative the term of the guide's curvature (TG.DTG) used Lguide / L for dtG/dt without (Orig2 - Orig1); the patch adds the factor.
+- **What it fixes:** with Origine (0, 0.5), (0.3, 0.8) and (0.5, 1) on a B-spline guide over a B-spline path, D2 differed from central differences of D1 by up to 8.35e-02 after patch 0011; with the patch by at most 3.71e-9.
+- **When it kicks in:** only on paths of more than one edge (Orig2 - Orig1 is 1 on a path of one edge) and only with a guide whose speed changes along it (the term is zero for lines, arcs and helices).
+- **Why it does not break other cases:** paths of one edge compute the same value as before; the patch applies with or without 0011.
+
+**Generalization (0011 and 0012):** sweeps whose section stays centred on the path and square to it have the volume section area times path length. Parallel guides at seven positions, six section shapes (square, circle, hexagon, slot, off-centre and narrow rectangles), a path of 100 (before: invalid) and a diagonal path, a reversed guide, helix guides round a straight path at five pitches and radii, concentric and lifted guides of arcs of 90, 180 and 270 degrees, a spline path with lifted guides, a helix path with helix guides outside and inside: within 0.00023 of it (before: off by 0.0011 to 451, except the lifted arc guides and the helix path, which were right already). Spline paths of two and three edges, guides of one edge or split like the path: within 0.00086 (0011 alone: 0.0018; before: off by 0.43 to 3.31). Where there is no such volume, a check that moves the section with the trihedron's position (`D0`, not changed) and measures its distance to the solid's faces: skewed, S-shaped and longer guides are on the law (before: up to 0.55 off); a guide that turns the section plane through the path's tangent gives an invalid solid, as the sweep folds there. A guide without curvilinear equivalence, Frenet, corrected Frenet and fixed binormal sweeps give the same results as before; the contact modes fail in `MakeSolid` before and after.
+
 ## Regression
 
-With all ten patches (nanocct 8.0.2.3.dev0), test by test against the released nanocct 8.0.2.2 (unpatched OCCT 8.0.2):
+With all twelve patches (nanocct 8.0.2.3.dev0), test by test against the released nanocct 8.0.2.2 (unpatched OCCT 8.0.2):
 
-- build123d's tests (its `main`, with the #1390, #1597, #1464, #1351, #1469, #545 and #955 markers removed, #1351's openings corrected, and `TestFuseTangentPipes` added): 3491 passed, 6 xfailed; `TestFuseTangentPipes` passes all 128 cases. Unpatched: 3483 passed, 1 failed (`test_fuse_tangent_lofts`), 12 xfailed (among them `test_cut_of_round_faces_across_a_cone_seam`, `test_cut_through_edge_of_ruled_face`, `test_loft_of_offset_profile`, `test_loft_of_rounded_hexagons`, `test_loft_of_slots` and `test_two_interior_edges_together`), `TestFuseTangentPipes` not run. No other test changes its outcome.
+- build123d's tests (its `main`, with the #1390, #1597, #1464, #1351, #1469, #545, #955 and #1474 markers removed, #1351's openings corrected, `test_sweep_multi` asserting 23.78 again, and `TestFuseTangentPipes` added): 3492 passed, 5 xfailed; `TestFuseTangentPipes` passes all 128 cases. Unpatched: 3483 passed, 1 failed (`test_fuse_tangent_lofts`), 12 xfailed (among them `test_cut_of_round_faces_across_a_cone_seam`, `test_cut_through_edge_of_ruled_face`, `test_loft_of_offset_profile`, `test_loft_of_rounded_hexagons`, `test_loft_of_slots`, `test_two_interior_edges_together` and `test_sweep_with_guide`), `TestFuseTangentPipes` not run. No other test changes its outcome.
 - OCCT's GTests as ported to nanocct (nanocct-tests, all 27 toolkit directories): 5896 passed, 10 skipped, the same tests as unpatched.
 - nanocct's own tests (`make test`): 1242 passed, 1 skipped; parallel 116 passed, 1 xfailed.

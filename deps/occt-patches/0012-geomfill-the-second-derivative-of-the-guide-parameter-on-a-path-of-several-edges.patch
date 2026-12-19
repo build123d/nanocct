@@ -1,0 +1,34 @@
+nanocct's patch to OCCT 8.0.2, under OCCT's licence:
+SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+Collateral finding of build123d #1474: found while checking patch 0011, not part of the upstream fix (OCCT #1863).
+
+GeomFill_GuideTrihedronAC.cxx, D2: the guide point that belongs to a path point is found by the reduced curvilinear
+abscissa; on a path of several edges each edge maps onto its part [Orig1, Orig2] of the guide (BRepFill_ACRLaw), so
+the guide parameter tG moves with dtG/dt = (Orig2 - Orig1) * (Lguide / L) * |To| / |TG|. Its second derivative,
+d2tp_dt2, took the factor of the outer term right, but used Lguide / L without (Orig2 - Orig1) for dtG/dt inside the
+term of the guide's curvature (TG.DTG). The term is zero for a guide of constant speed (lines, arcs, helices).
+
+The case: a B-spline guide over a B-spline path, D2 with Origine(0, 0.5), (0.3, 0.8) and (0.5, 1): D2 differed from
+central differences of D1 by up to 8.35e-02 after patch 0011 (3.4e-9 with Origine(0, 1), a path of one edge).
+
+The patch: the factor (Orig2 - Orig1) in that term.
+
+Proof: D2 agrees with central differences of D1 to 3.71e-9 for all four Origine. Sweeps along B-spline paths split
+into two and three edges, the guide the path lifted off its plane (one edge or split like the path), section centred
+and square to the path: the volume is section area times path length to 0.00086 (with patch 0011 alone to 0.0018; the
+other cases move by less than 0.0001). Paths of one edge are unchanged: their Orig2 - Orig1 is 1.
+
+diff --git a/src/ModelingAlgorithms/TKGeomAlgo/GeomFill/GeomFill_GuideTrihedronAC.cxx b/src/ModelingAlgorithms/TKGeomAlgo/GeomFill/GeomFill_GuideTrihedronAC.cxx
+--- a/src/ModelingAlgorithms/TKGeomAlgo/GeomFill/GeomFill_GuideTrihedronAC.cxx
++++ b/src/ModelingAlgorithms/TKGeomAlgo/GeomFill/GeomFill_GuideTrihedronAC.cxx
+@@ -196,7 +196,8 @@
+ 
+   // derivee seconde de tG par rapport a Param
+   d2tp_dt2 = (Orig2 - Orig1) * (Lguide / L)
+-             * (DTo.Dot(To) / (NTo * NTG) - N2To * TG * DTG * (Lguide / L) / (N2Tp * N2Tp));
++             * (DTo.Dot(To) / (NTo * NTG)
++                - N2To * TG * DTG * (Orig2 - Orig1) * (Lguide / L) / (N2Tp * N2Tp));
+   // derivee seconde de n par rapport a Param
+   d2n.SetLinearForm(dtg_dt * dtg_dt, DTG, d2tp_dt2, TG, -1, DTo);
+ 

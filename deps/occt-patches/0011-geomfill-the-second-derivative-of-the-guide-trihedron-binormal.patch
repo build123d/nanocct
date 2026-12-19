@@ -1,0 +1,36 @@
+nanocct's patch to OCCT 8.0.2, under OCCT's licence:
+SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+GeomFill_GuideTrihedronAC.cxx, D2: the trihedron that a sweep with an auxiliary spine and curvilinear equivalence
+uses (BRepOffsetAPI_MakePipeShell::SetMode(spine, true)) gives its second derivatives. For the unit binormal
+b = TN / |TN| the second derivative has the term -(|DTN|^2 + b.D2TN) b; the code used TN.SquareMagnitude(), which
+is 1 as TN is already normalized, in place of DTN.SquareMagnitude(). The sweep's approximation uses these values.
+
+The case: a 6 x 6 square swept 30 along a line with a guide line parallel to it (build123d #1474) is valid but has
+1068.005 instead of 1080, its sides bulge to y = +-3.166.
+
+The patch: the upstream fix, OCCT issue #1681, pull request #1863 (merged into IR): TN2 = DTN.SquareMagnitude().
+
+Proof: on a path of one edge, D2 now agrees with central differences of D1 to 3.4e-9 (before: wrong by 79% to 100%)
+for line, helix, arc and B-spline guides. Sweeps whose section stays centred on the path and square to it have the
+volume section area times path length: parallel guides at seven positions, six section shapes, a path of 100 (before:
+invalid), helix guides round a straight path, concentric and lifted arcs of 90 to 270 degrees, a spline path, a helix
+path and paths of two and three edges are within 0.0018 of it (before: off by up to 451; the lifted arc guides and
+the helix path were right already). With skewed, S-shaped and longer guides the faces lie where the trihedron's D0
+puts the section (before: up to 0.55 off); a guide that turns the section plane through the path's tangent now gives
+an invalid solid, as the sweep folds there. Sweeps without curvilinear equivalence, Frenet, corrected Frenet and
+fixed binormal sweeps give the same results as before.
+
+diff --git a/src/ModelingAlgorithms/TKGeomAlgo/GeomFill/GeomFill_GuideTrihedronAC.cxx b/src/ModelingAlgorithms/TKGeomAlgo/GeomFill/GeomFill_GuideTrihedronAC.cxx
+index d9322ce5..b60fe573 100644
+--- a/src/ModelingAlgorithms/TKGeomAlgo/GeomFill/GeomFill_GuideTrihedronAC.cxx
++++ b/src/ModelingAlgorithms/TKGeomAlgo/GeomFill/GeomFill_GuideTrihedronAC.cxx
+@@ -244,7 +244,7 @@ bool GeomFill_GuideTrihedronAC::D2(const double Param,
+   gp_Vec DTDN = DTo.Crossed(DNormal);
+   (void)DTDN;
+ #endif
+-  double TN2 = TN.SquareMagnitude();
++  double TN2 = DTN.SquareMagnitude();
+ 
+   D2Normal.SetLinearForm(-2 * ndn, dn, 3 * ndn * ndn - (dn.SquareMagnitude() + n.Dot(d2n)), n, d2n);
+ 
