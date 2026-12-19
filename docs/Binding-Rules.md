@@ -4082,7 +4082,7 @@ The Python additions of Design.md, section 2.
 
     - The purpose is temporary: when OCCT fixes the bug, the callers go back to the OCCT class and the AddOn is deleted.
     - So every such AddOn carries **a canary test asserting that plain OCCT still fails on the reproducer** — when an OCCT update makes it fail, that is the signal to remove it — and a test that its members' `__nb_signature__` entries are among the OCCT binding's.
-    - First case, `AddOns.ShapeClean.ShapeUpgrade_UnifySameDomain` (`src/cpp/AddOns/ShapeClean.cpp`), for **OCCT issue #1541**: `Geom2dConvert::ConcatC1` calls `Geom2dConvert_CompCurveToBSplineCurve::Add` without `After = true` (`Geom2dConvert.cxx:1444`; the 3D twin passes it, `GeomConvert.cxx:1298`), so when `UnionPCurves` merges a full circle made of >= 2 arcs with a non-line pcurve on a non-planar face, the pcurve starts at the wrong junction.
+    - First case, `AddOns.ShapeClean.ShapeUpgrade_UnifySameDomain` (`src/cpp/AddOns/ShapeClean.cpp`), for **OCCT issue #1541**: `Geom2dConvert::ConcatC1` calls `Geom2dConvert_CompCurveToBSplineCurve::Add` without `After = true` (`Geom2dConvert.cxx:1444`; the 3D twin passes it, `GeomConvert.cxx:1298`), so when `UnionPCurves` merges a full circle made of >= 2 arcs with a non-line pcurve on a non-planar face, the pcurve starts at the wrong junction. nanocct's OCCT patch 0015 fixes it (`deps/occt-patches/PATCHES.md`), and its canary test is gone.
     - The edge tolerance inflates to ~0.6 and `ShapeFix_Wire::FixDegenerated` replaces the edge in the spherical face with a degenerated one.
     - build123d runs the class after every boolean.
     - A sphere cut from a box with its centre outside the box broke in 53 of 300 random orientations (centre inside: 0 of 300).
@@ -4124,7 +4124,7 @@ The Python additions of Design.md, section 2.
         return unifier.Shape()
 
     assert Workaround.__name__ == ShapeUpgrade_UnifySameDomain.__name__   # switching back is an import change
-    assert not BRepCheck_Analyzer(clean(ShapeUpgrade_UnifySameDomain)).IsValid()   # OCCT issue #1541
+    assert BRepCheck_Analyzer(clean(ShapeUpgrade_UnifySameDomain)).IsValid()   # OCCT issue #1541, fixed by patch 0015
     assert BRepCheck_Analyzer(clean(Workaround)).IsValid()
     ```
 ### R-VIEW-GUARD

@@ -19,6 +19,8 @@ ShapeClean 1 is preventive: when it finds a full circle of arcs at risk, it prot
 
 ## ShapeClean 1: a full circle made of arcs (OCCT issue #1541)
 
+nanocct's OCCT patch 0015 fixes this defect in OCCT itself (`deps/occt-patches/PATCHES.md`): with it, OCCT's `ShapeUpgrade_UnifySameDomain` joins such a circle correctly.
+
 The defect: when the edge pass merges a full circle that consists of two or more arcs, OCCT joins the arcs' curves in the face's parameter space starting at the wrong junction. The edge tolerance inflates and the face can lose the edge (a sphere cut from a box, with the sphere's seam splitting the cut circle).
 
 Step 1

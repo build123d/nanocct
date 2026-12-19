@@ -181,12 +181,12 @@ def test_edge_segments_keep_edges_without_a_face():
     assert per_edge[i_empty] == 0 and edge_types[i_empty] == GeomAbs.GeomAbs_CurveType.GeomAbs_OtherCurve.value
 
 
-# ---- AddOns.ShapeClean: a workaround for OCCT issue #1541, removed once OCCT is fixed (Binding-Rules.md R-ADDON) ------------
+# ---- AddOns.ShapeClean: a workaround for OCCT issue #1541, which nanocct's OCCT patch 0015 fixes ---------------------------
 #
 # The reproducer is build123d's `Box(1, 1, 1) - Pos(...) * Sphere(0.5)`: the sphere's centre lies outside the box, so
 # the cut circle on the face x = -0.5 is a full circle, and the sphere's seam splits it into two arcs. Unifying the two
-# spherical faces makes those arcs a closed chain, whose pcurves ShapeUpgrade_UnifySameDomain concatenates starting at
-# the wrong junction.
+# spherical faces makes those arcs a closed chain, whose pcurves unpatched OCCT concatenates starting at the wrong
+# junction.
 
 from nanocct import (BRepAdaptor, BRepAlgoAPI, BRepCheck, BRepGProp, GProp, ShapeUpgrade,  # noqa: E402
                      TopTools)
@@ -229,15 +229,6 @@ def _volume(shape):
     props = GProp.GProp_GProps()
     BRepGProp.BRepGProp.VolumeProperties_s(shape, props)
     return props.Mass()
-
-
-def test_occt_still_breaks_the_closed_circle(closed_circle_cut):
-    """The canary. When this fails, OCCT has fixed #1541: switch build123d back to
-    nanocct.ShapeUpgrade.ShapeUpgrade_UnifySameDomain and delete AddOns.ShapeClean (Binding-Rules.md R-ADDON)."""
-    result = _unify(_OCCT, closed_circle_cut).Shape()
-    broken = not BRepCheck.BRepCheck_Analyzer(result).IsValid() or _max_edge_tolerance(result) > 1e-3
-    assert broken, ("OCCT issue #1541 looks fixed: ShapeUpgrade_UnifySameDomain now cleans the closed-circle "
-                    "reproducer correctly. Remove nanocct.AddOns.ShapeClean and its use in the build123d port (nanocct-tests).")
 
 
 def test_shape_clean_carries_the_occt_name_and_signatures():
@@ -305,13 +296,12 @@ def test_shape_clean_leaves_everything_else_to_occt(centre):
 
 
 def test_shape_clean_over_random_orientations():
-    """The failure depends on where the sphere's seam falls. Rotate the sphere at random with its centre outside the
-    box: OCCT breaks some of these cuts, the AddOn none."""
+    """The failure depended on where the sphere's seam falls. Rotate the sphere at random with its centre outside the
+    box: unpatched OCCT broke some of these cuts, OCCT with patch 0015 and the AddOn none."""
     import random
     from nanocct import BRepBuilderAPI
 
     rng = random.Random(7)
-    occt_broken = 0
     for _ in range(40):
         r = rng.uniform(0.2, 0.45)
         axis = gp.gp_Dir(rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-1, 1) + 1e-3)
@@ -326,8 +316,7 @@ def test_shape_clean_over_random_orientations():
         raw = BRepAlgoAPI.BRepAlgoAPI_Cut(box, sphere).Shape()
         ours, theirs = _unify(_ADDON, raw).Shape(), _unify(_OCCT, raw).Shape()
         assert BRepCheck.BRepCheck_Analyzer(ours).IsValid() and _max_edge_tolerance(ours) <= 1e-6
-        occt_broken += not BRepCheck.BRepCheck_Analyzer(theirs).IsValid() or _max_edge_tolerance(theirs) > 1e-3
-    assert occt_broken > 0                      # the sweep did exercise the bug
+        assert BRepCheck.BRepCheck_Analyzer(theirs).IsValid() and _max_edge_tolerance(theirs) <= 1e-6
 
 
 # ---- AddOns.ShapeClean: merged pcurves re-projected one period away -----------------------------------------------------

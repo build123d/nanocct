@@ -1,0 +1,39 @@
+nanocct's patch to OCCT 8.0.2, under OCCT's licence:
+SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+Geom2dConvert.cxx, ConcatC1: the loop over the groups of a chain joins each curve to the curves before it with
+Geom2dConvert_CompCurveToBSplineCurve::Add, whose After defaults to false. Add reads After only when the next curve
+meets the joined one at both ends, in a closed chain; there it put the curve in front, so the joined curve started
+where the second curve starts. ShapeUpgrade_UnifySameDomain passes ClosedFlag false, so a closed chain takes this
+loop too, and it builds the merged edge's 3D curve from the chain's first vertex: pcurve and 3D curve then start at
+different points.
+
+The case: a box minus a sphere whose centre lies outside the box (OCCT issue #1541; build123d's Box(2, 2, 2) -
+Pos(-1.5) * Sphere(1)). The sphere's seam splits the cut circle into two arcs, and unifying the spherical faces joins
+them. Pcurve and 3D curve both covered [0, 2pi], but the pcurve started at the second arc's start, 1.73205 (the
+circle's diameter) from where the 3D curve starts. The result lost a face and was invalid (BRepCheck), with a vertex
+tolerance of 1.73 and a volume of 7.275017 instead of 7.345502.
+
+The patch: After = true, as GeomConvert::ConcatC1 passes at the same place.
+
+Proof: broken means invalid, an edge tolerance above 1e-3, or a volume more than 1e-6 off the boolean's (adaptive
+integration, Eps 1e-9). A box minus a sphere across a random face, with random seam position and radius, 300 cases:
+44 broken before, none after; their volumes equal the cap formula. The same with the sphere made of 2 to 6 wedges,
+so that the circle has more arcs, 100 cases: 44 broken before, none after. A cylinder or a cone minus a sphere on its
+axis, 120 cases: 6 broken before, none after. A sphere inside the box, across an edge or a corner, and a box minus a
+torus, 160 cases: unchanged. Of all 680 cases only the 94 broken ones change. In OCCT, Geom2dConvert::ConcatC1 is
+called only by ShapeUpgrade_UnifySameDomain.
+
+diff --git a/src/ModelingData/TKGeomBase/Geom2dConvert/Geom2dConvert.cxx b/src/ModelingData/TKGeomBase/Geom2dConvert/Geom2dConvert.cxx
+index d7472423..61c1d4eb 100644
+--- a/src/ModelingData/TKGeomBase/Geom2dConvert/Geom2dConvert.cxx
++++ b/src/ModelingData/TKGeomBase/Geom2dConvert/Geom2dConvert.cxx
+@@ -1441,7 +1441,7 @@ void Geom2dConvert::ConcatC1(
+         else
+         {
+           Geom2dConvert_CompCurveToBSplineCurve C(ArrayOfConcatenated->Value(i));
+-          fusion = C.Add(Curve1, ArrayOfToler(j - 1)); // fusion de deux courbes adjacentes
++          fusion = C.Add(Curve1, ArrayOfToler(j - 1), true); // fusion de deux courbes adjacentes
+           if (!fusion)
+           {
+             throw Standard_ConstructionError("Geom2dConvert Concatenation Error");
