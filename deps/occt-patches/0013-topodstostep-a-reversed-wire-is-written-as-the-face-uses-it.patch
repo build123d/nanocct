@@ -1,0 +1,69 @@
+nanocct's patch to OCCT 8.0.2, under OCCT's licence:
+SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+TopoDSToStep_MakeStepWire.cxx, TopoDSToStep_MakeStepFace.cxx: the STEP writer wrote every wire's edge loop as the
+wire turned FORWARD and gave its face bound the sense .F. where the wire was REVERSED. On a face with a seam that
+breaks: turned FORWARD, each seam edge takes its other pcurve, the loop no longer closes on the face, and
+ShapeFix_Wire::FixReorder(true), which orders the edges in 2D and 3D, closes it by reversing the closed edges. The
+loop then already runs as the face uses it, and the bound .F. turns it round a second time.
+
+The case: a cylinder extruded both ways with both circles filleted (build123d #693, the same defect as OCCT #1704):
+the lower fillet is a torus face with an indirect frame, the writer's DirectFaces makes it a direct one with a
+REVERSED wire, and two of its circle edges were each traversed twice in the same direction in the closed shell
+(ISO 10303-42 wants each edge once in each direction). OCCT's reader, without shape healing, gave that face a
+negative area; other systems rejected the file (OnShape and SolidWorks in 2024).
+
+The patch: the edge loop is written as the face uses the wire (ShapeFix_Wire on the wire itself), and its bound as
+for a FORWARD wire. FORWARD wires are written as before; poly loops (faceted faces) are unchanged.
+
+Proof: of 42 models (the issue's three, fillets from 0.2 to 5, other planes and rotations, mirror images, tubes,
+boxes with holes, the concave and convex fillets of OCCT #1704, spheres, cones, tori, drafted, revolved, lofted and
+swept solids, filleted boxes, a cross hole, a counterbore), 20 had edges traversed twice in one direction, none has
+with the patch. The faces the patch writes differently are exactly the wrong ones, plus the loop sense of a mirrored
+sphere and a mirrored torus, single faces bounded by seams only, whose sense no neighbour fixes; all other changed
+loops are the same loops written the other way round with the other bound sense. The issue's file now equals, face
+by face, the one corrected by hand that OnShape accepted. Read back by OCCT all solids are valid with the same
+volumes as before (to 1.9e-10).
+
+diff --git a/src/DataExchange/TKDESTEP/TopoDSToStep/TopoDSToStep_MakeStepFace.cxx b/src/DataExchange/TKDESTEP/TopoDSToStep/TopoDSToStep_MakeStepFace.cxx
+index c1d8dbc2..e69c5526 100644
+--- a/src/DataExchange/TKDESTEP/TopoDSToStep/TopoDSToStep_MakeStepFace.cxx
++++ b/src/DataExchange/TKDESTEP/TopoDSToStep/TopoDSToStep_MakeStepFace.cxx
+@@ -315,13 +315,17 @@ void TopoDSToStep_MakeStepFace::Init(const TopoDS_Face&
+       // la modif (on ajoute : si context faceted ... sinon) est a verifier
+       // aupres des autres editeurs de CFAO de la Round Table.
+ 
++      // TopoDSToStep_MakeStepWire writes an edge loop as the face uses the wire, so its bound takes
++      // the wire as FORWARD; a poly loop follows the wire's own orientation
++      const TopAbs_Orientation aWireOri =
++        aTool.Faceted() ? CurrentWire.Orientation() : TopAbs_FORWARD;
+       if (!aTool.Faceted() && aFace.Orientation() == TopAbs_REVERSED)
+       {
+-        FaceBound->Init(aName, Loop, (CurrentWire.Orientation() == TopAbs_REVERSED));
++        FaceBound->Init(aName, Loop, (aWireOri == TopAbs_REVERSED));
+       }
+       else
+       {
+-        FaceBound->Init(aName, Loop, (CurrentWire.Orientation() == TopAbs_FORWARD));
++        FaceBound->Init(aName, Loop, (aWireOri == TopAbs_FORWARD));
+       }
+ 
+       mySeq.Append(FaceBound);
+diff --git a/src/DataExchange/TKDESTEP/TopoDSToStep/TopoDSToStep_MakeStepWire.cxx b/src/DataExchange/TKDESTEP/TopoDSToStep/TopoDSToStep_MakeStepWire.cxx
+index d07148c5..fd20a429 100644
+--- a/src/DataExchange/TKDESTEP/TopoDSToStep/TopoDSToStep_MakeStepWire.cxx
++++ b/src/DataExchange/TKDESTEP/TopoDSToStep/TopoDSToStep_MakeStepWire.cxx
+@@ -171,9 +171,11 @@ void TopoDSToStep_MakeStepWire::Init(const TopoDS_Wire&
+     occ::handle<StepShape_OrientedEdge>                  OrientedEdge;
+     TopoDSToStep_MakeStepEdge                            MkEdge;
+ 
+-    const TopoDS_Wire          ForwardWire = TopoDS::Wire(aWire.Oriented(TopAbs_FORWARD));
++    // The loop is written as the face uses the wire (TopoDSToStep_MakeStepFace writes its bound as
++    // for a FORWARD wire): a REVERSED wire turned FORWARD would put the other pcurve on each seam
++    // edge and no longer close on the face, and FixReorder would reverse closed edges to close it
+     occ::handle<ShapeFix_Wire> STW =
+-      new ShapeFix_Wire(ForwardWire, aTool.CurrentFace(), Precision::Confusion());
++      new ShapeFix_Wire(aWire, aTool.CurrentFace(), Precision::Confusion());
+     // for toroidal like surfaces we need to use both (3d and 2d) mode to correctly reorder the
+     // edges
+     STW->FixReorder(true);
