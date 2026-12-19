@@ -19,6 +19,7 @@ The patches in this directory fix OCCT defects that build123d's tests show (`tes
 | 0013 | `TopoDSToStep_MakeStepWire.cxx`, `TopoDSToStep_MakeStepFace.cxx` | TKDESTEP | build123d #693 (OCCT #1704) |
 | 0014 | `GeomToStep_MakeCurve.cxx`, `TopoDSToStep_MakeStepFace.cxx` | TKDESTEP | build123d #745 (OCCT #1781) |
 | 0015 | `Geom2dConvert.cxx` (`ConcatC1`) | TKGeomBase | OCCT #1541 (build123d `test_box_minus_sphere_dimple`) |
+| 0016 | `ShapeUpgrade_UnifySameDomain.cxx` (`MergeSubSeq`, `UnionPCurves`, `SetFixWireModes`) | TKShHealing | build123d #1123, #1363 |
 
 ## build123d #1390: a fuse of two pipes that touch from inside loses a pipe
 
@@ -227,10 +228,25 @@ The merged circle's 3D curve covers [0, 2pi] from the chain's first vertex; its 
 
 **Generalization:** broken means invalid, an edge tolerance above 1e-3, or a volume more than 1e-6 off the boolean's (adaptive integration, `Eps` 1e-9). A box minus a sphere across a random face, with random seam position and radius, 300 cases: 44 broken before, none after; their volumes equal the cap formula. The same with the sphere made of 2 to 6 wedges, so that the circle has more arcs, 100 cases: 44 broken before, none after (ShapeClean, on unpatched OCCT, broke 13 of the 100). A cylinder or a cone minus a sphere on its axis, 120 cases: 6 broken before, none after (ShapeClean broke 6 of the 120). A sphere inside the box, across an edge or a corner, and a box minus a torus, 160 cases: unchanged. Of all 680 cases only the 94 broken ones change. Ablation: `After = true` alone gives the same 680 results as with the 3D twin's tolerance array as well; with `ClosedFlag` false the two arrays are equal.
 
+## build123d #1123 and #1363: a hole through a curved face across the period line is cut incompletely
+
+A cylindrical shell whose arc lies across the period line, holed by a radial cylinder (#1123), and a radial hole through a revolved part whose face does (#1363): the boolean is valid, `ShapeUpgrade_UnifySameDomain` makes it invalid. build123d's tests are `test_hole_through_cylindrical_shell` and `test_radial_hole_through_revolved_body`, which passed only through `nanocct.AddOns.ShapeClean`. For #1123 the defect shows only on the shape in memory: a BREP file written from the boolean and read back unifies validly.
+
+The hole's loop is the intersection with the tool's cylinder, two B-spline edges, which the edge pass merges into one closed edge. The face lies at u from 5.76 to 6.81 (#1123) and 6.04 to 6.52 (#1363); the loop came out around u = 0 instead of 2pi.
+
+### 0016: a merged edge keeps the period of its pcurves
+
+- **What it does:** the edge pass merges a chain of B-splines (`GlueEdgesWith3DCurves`) and now gives it its pcurves in `UnionPCurves`, as it does for chains of lines and circles. There an edge whose 3D curve is a B-spline gets the projection of that curve, as an edge whose joined pcurves have the wrong range already did, and a projection is shifted by the whole periods between its start and the joined pcurve's start. The edge pass's `ShapeFix_Face` no longer runs `ShapeFix_Wire::FixShifted`.
+- **What it fixes:** a glued chain had no pcurves; the edge pass's `ShapeFix_Face` projected them, and `FixShifted` then moved each wire on its own by whole periods until the middle of its parameter box lay in the surface's period window. A face across the period line has the middle of its outer wire and of a hole's loop both near the window's end; where they fell on different sides, the loop lay a period away from the rest of the face.
+- **When it kicks in:** where the edge pass merges a chain of B-splines on a face that is not planar, and where `UnionPCurves` projects; `FixShifted` is off only in the `ShapeFix_Face` that repairs the faces the edge pass changed.
+- **Why it does not break other cases:** the projection is the pcurve `ShapeFix_Edge` projected before, only put in the period of the pieces, and the merged edges arrive at `ShapeFix_Face` with pcurves, so only `FixShifted`'s moves are left out; in the generalization set and in build123d's tests no result needs them. The joined pcurves themselves are not used for B-splines: `ConcatC1` approximates rational pieces otherwise in 2D than in 3D.
+
+**Generalization:** broken means invalid, an edge tolerance above 1e-3, or a volume more than 1e-6 (relative) off the boolean's. The issue's shell with its tool turned about its axis in steps of 45 degrees, 8 cases: 4 broken before, none after. Shells of 60 to 200 degrees with a radial hole, 80 across the period line: 6 broken before, none after; 80 clear of it: unchanged. The #1363 model: fixed. Radial holes through revolved cylinders and cones, 100 cases, pieces of cylinder, cone, sphere and torus rings across and clear of the period line with holes, 160 cases, and plates with holes, 30 cases: none broken before or after. 9 other results change their volume by at most 8.2e-9. Ablation: without `FixShifted` off 2 fixed and 4 broken, without the period of the joined pcurve 5 fixed and 18 broken. The joined pcurves themselves, instead of the projection, also fix all 11, but the area of a notched band written round a cylinder (build123d's `test_a_whole_turn_gets_a_seam_edge`) came out 0.0016 off; with the projection it is as before. Of patch 0015's 680 cases, 678 are identical and 2 change their volume by 1.1e-14.
+
 ## Regression
 
-With all fifteen patches (nanocct 8.0.2.3.dev0), test by test against the released nanocct 8.0.2.2 (unpatched OCCT 8.0.2):
+With all sixteen patches (nanocct 8.0.2.3.dev0), test by test against the released nanocct 8.0.2.2 (unpatched OCCT 8.0.2):
 
 - build123d's tests (its `main`, with the #1390, #1597, #1464, #1351, #1469, #545, #955, #1474, #693 and #745 markers removed, #1351's openings corrected, `test_sweep_multi` asserting 23.78 again, the #693 test checking the edge traversal instead of the bound senses, and `TestFuseTangentPipes` added; it unifies through `nanocct.AddOns.ShapeClean`): 3494 passed, 3 xfailed; `TestFuseTangentPipes` passes all 128 cases. Unpatched: 3483 passed, 1 failed (`test_fuse_tangent_lofts`), 12 xfailed (among them `test_cut_of_round_faces_across_a_cone_seam`, `test_cut_through_edge_of_ruled_face`, `test_loft_of_offset_profile`, `test_loft_of_rounded_hexagons`, `test_loft_of_slots`, `test_two_interior_edges_together`, `test_sweep_with_guide`, `test_offset_curves_survive_a_round_trip` and the earlier #693 test `test_face_bounds_are_written_forward`), `TestFuseTangentPipes` not run. No other test changes its outcome.
 - OCCT's GTests as ported to nanocct (nanocct-tests, all 27 toolkit directories): 5896 passed, 10 skipped, the same tests as unpatched.
-- nanocct's own tests (`make test`): 1241 passed, 1 skipped; parallel 116 passed, 1 xfailed.
+- nanocct's own tests (`make test`): 1240 passed, 1 skipped; parallel 116 passed, 1 xfailed.

@@ -42,6 +42,8 @@ Step 4
 
 ## ShapeClean 2: a merged edge one period away (build123d #1123, #1363)
 
+nanocct's OCCT patch 0016 fixes this defect in OCCT itself (`deps/occt-patches/PATCHES.md`): with it, OCCT's `ShapeUpgrade_UnifySameDomain` keeps a merged edge's pcurves in the period of its face.
+
 The defect: when the edge pass merges a chain of edges, the joined parameter-space curve gets another parameter range than the merged 3D curve, so OCCT discards it and projects the 3D curve onto the surface again. The projection does not know where the face lies in parameter space: on a periodic surface (cylinder, torus) a loop that starts on the period line can land one period away from the rest of the face, and the face is invalid (a hole through a cylindrical face across its period line).
 
 - after OCCT's edge pass (ShapeClean 1 step 3, before its step 4), look at every edge merged from >= 2 pieces (from the pass's history)

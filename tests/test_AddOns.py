@@ -319,13 +319,13 @@ def test_shape_clean_over_random_orientations():
         assert BRepCheck.BRepCheck_Analyzer(theirs).IsValid() and _max_edge_tolerance(theirs) <= 1e-6
 
 
-# ---- AddOns.ShapeClean: merged pcurves re-projected one period away -----------------------------------------------------
+# ---- AddOns.ShapeClean: merged pcurves one period away, which nanocct's OCCT patch 0016 fixes ---------------------------
 #
 # The reproducer is build123d #1123: a 60-degree cylindrical shell whose UV domain straddles the period line (its arcs
 # run from -30 to +30 degrees, which OCCT keeps as [11pi/6, 13pi/6]), holed by a cylinder through that line. The edge
-# pass merges the hole's B-spline pieces into one closed edge; UnionPCurves' range check discards their concatenated
-# pcurve and projects the 3D curve again, which lands one period away from the face: the hole wire then lies outside the
-# outer wire. Where the pieces' junctions fall depends on the tool's own seam, so the tool's x direction picks the case.
+# pass merges the hole's B-spline pieces into one closed edge; unpatched OCCT gives it a projected pcurve and shifts each
+# wire into the surface's period on its own, so the hole wire can land one period away from the outer wire. Where the
+# pieces' junctions fall depends on the tool's own seam, so the tool's x direction picks the case.
 
 
 def _arc_shell_minus_hole(tool_xdir):
@@ -347,26 +347,13 @@ def _arc_shell_minus_hole(tool_xdir):
     return BRepAlgoAPI.BRepAlgoAPI_Cut(shell, tool).Shape()
 
 
-@pytest.fixture(scope="module")
-def period_shifted_cut():
-    return _arc_shell_minus_hole((0, 0, -1))    # the tool's seam along -Z, as build123d's Rot(Y=90) * Cylinder puts it
-
-
-def test_occt_still_shifts_the_merged_pcurve(period_shifted_cut):
-    """The canary. When this fails, OCCT keeps merged pcurves in their period: delete RelocateMergedPCurves (step 6 in
-    ShapeClean.cpp) and this block (Binding-Rules.md R-ADDON)."""
-    assert BRepCheck.BRepCheck_Analyzer(period_shifted_cut).IsValid()      # the boolean itself is fine
-    assert not BRepCheck.BRepCheck_Analyzer(_unify(_OCCT, period_shifted_cut).Shape()).IsValid(), (
-        "ShapeUpgrade_UnifySameDomain now cleans the period-shifted reproducer validly. Remove step 6 of "
-        "nanocct.AddOns.ShapeClean (RelocateMergedPCurves).")
-
-
 @pytest.mark.parametrize("tool_xdir", [(0, 0, -1), (0, 1, 0)], ids=["seam-minus-z", "seam-plus-y"])
 def test_shape_clean_keeps_merged_pcurves_in_their_period(tool_xdir):
-    """The same merge as OCCT's -- same topology -- with the pcurves back in the face's period: valid, volume kept."""
+    """The same merge as OCCT's -- same topology -- with the pcurves in the face's period: valid, volume kept. Unpatched
+    OCCT broke these two; with patch 0016 OCCT's result is valid too."""
     raw = _arc_shell_minus_hole(tool_xdir)
     ours, theirs = _unify(_ADDON, raw).Shape(), _unify(_OCCT, raw).Shape()
-    assert not BRepCheck.BRepCheck_Analyzer(theirs).IsValid()
+    assert BRepCheck.BRepCheck_Analyzer(theirs).IsValid()
     assert BRepCheck.BRepCheck_Analyzer(ours).IsValid()
     assert abs(_volume(ours) - _volume(raw)) < 1e-5 * _volume(raw)
     for kind in (_FACE, _EDGE, _VERTEX):

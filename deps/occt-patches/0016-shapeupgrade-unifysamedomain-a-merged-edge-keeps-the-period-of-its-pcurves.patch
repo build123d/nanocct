@@ -1,0 +1,101 @@
+nanocct's patch to OCCT 8.0.2, under OCCT's licence:
+SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+ShapeUpgrade_UnifySameDomain.cxx, MergeSubSeq, UnionPCurves and SetFixWireModes: the edge pass merges a chain of
+lines or circles into one edge and joins the pcurves of the chain (UnionPCurves); a chain of B-splines is glued in
+3D only (GlueEdgesWith3DCurves) and gets no pcurves. The pass then repairs each face it changed with ShapeFix_Face:
+the glued edge gets a projected pcurve, and ShapeFix_Wire::FixShifted moves each wire on its own by whole periods
+until the middle of its parameter box lies in the surface's period window. A face across the period line has the
+middle of its outer wire and of a hole's loop both near the window's end; where they fall on different sides, the
+loop ends up a period away from the rest of the face, and the face is invalid.
+
+The case: a hole through a cylindrical shell whose arc lies across the period line (build123d #1123), and a radial
+hole through a revolved part whose face does (build123d #1363). The hole's loop is the intersection with the tool's
+cylinder, two B-spline edges. The face lies at u from 5.76 to 6.81 (#1123) and 6.04 to 6.52 (#1363); the loop came
+out around u = 0 instead of 2pi, and the result was invalid (BRepCheck).
+
+The patch: a glued chain goes through UnionPCurves as lines and circles do. There an edge whose 3D curve is a
+B-spline gets the projection of that curve, as an edge whose joined pcurves have the wrong range already did, and a
+projection is put in the period of the joined pcurve: shifted by the whole periods between their starts. The edge
+pass's ShapeFix_Face does not run FixShifted: the merged edges keep the period of their pieces.
+
+Proof: broken means invalid, an edge tolerance above 1e-3, or a volume more than 1e-6 (relative) off the boolean's.
+The issue's shell with its tool turned about its axis in steps of 45 degrees, 8 cases: 4 broken before, none after.
+Shells of 60 to 200 degrees with a radial hole, 80 across the period line: 6 broken before, none after; 80 clear of
+it: unchanged. The #1363 model: fixed. Radial holes through revolved cylinders and cones, 100 cases, pieces of
+cylinder, cone, sphere and torus rings across and clear of the period line with holes, 160 cases, and plates with
+holes, 30 cases: none broken before or after. 9 other results change their volume by at most 8.2e-9. Ablation:
+without FixShifted off 2 fixed and 4 broken, without the period of the joined pcurve 5 fixed and 18 broken. The
+joined pcurves themselves instead of the projection also fix all 11, but approximate rational pieces otherwise than
+the 3D curve: the area of a notched band written round a cylinder (build123d's test_a_whole_turn_gets_a_seam_edge)
+came out 0.0016 off, with the projection it is as before. Of patch 0015's 680 cases, 678 are identical and 2 change
+their volume by 1.1e-14.
+
+diff --git a/src/ModelingAlgorithms/TKShHealing/ShapeUpgrade/ShapeUpgrade_UnifySameDomain.cxx b/src/ModelingAlgorithms/TKShHealing/ShapeUpgrade/ShapeUpgrade_UnifySameDomain.cxx
+index 7ba5d414..64d6533e 100644
+--- a/src/ModelingAlgorithms/TKShHealing/ShapeUpgrade/ShapeUpgrade_UnifySameDomain.cxx
++++ b/src/ModelingAlgorithms/TKShHealing/ShapeUpgrade/ShapeUpgrade_UnifySameDomain.cxx
+@@ -2082,7 +2082,9 @@ void ShapeUpgrade_UnifySameDomain::UnionPCurves(const NCollection_Sequence<TopoD
+     }
+   }
+ 
+-  if (IsBadRange)
++  // A chain glued in 3D (a B-spline) gets the projection of its 3D curve, which the joined pcurves
++  // only approximate; the joined pcurves give the period the projection is put in.
++  if (IsBadRange || aCurve->IsKind(STANDARD_TYPE(Geom_BSplineCurve)))
+   {
+     for (int ii = 1; ii <= ResPCurves.Length(); ii++)
+     {
+@@ -2094,6 +2096,33 @@ void ShapeUpgrade_UnifySameDomain::UnionPCurves(const NCollection_Sequence<TopoD
+       occ::handle<Geom2d_Curve> aNewPCurve;
+       if (aToolProj.Perform(aCurve, aFirst3d, aLast3d, aNewPCurve))
+       {
++        // the projection does not know where the face lies in the period: start it where the
++        // joined pcurve starts
++        const gp_Pnt2d aJoined = ResPCurves(ii)->Value(ResFirsts(ii));
++        const gp_Pnt2d aProj   = aNewPCurve->Value(aFirst3d);
++        gp_Vec2d       aShift(0., 0.);
++        if (aSurf->IsUPeriodic())
++        {
++          const double aPer = aSurf->UPeriod(), aDu = aJoined.X() - aProj.X();
++          const double aK = std::round(aDu / aPer);
++          if (std::abs(aDu - aK * aPer) < 1.e-3 * aPer)
++          {
++            aShift.SetX(aK * aPer);
++          }
++        }
++        if (aSurf->IsVPeriodic())
++        {
++          const double aPer = aSurf->VPeriod(), aDv = aJoined.Y() - aProj.Y();
++          const double aK = std::round(aDv / aPer);
++          if (std::abs(aDv - aK * aPer) < 1.e-3 * aPer)
++          {
++            aShift.SetY(aK * aPer);
++          }
++        }
++        if (aShift.SquareMagnitude() > 0.)
++        {
++          aNewPCurve->Translate(aShift);
++        }
+         ResPCurves(ii) = aNewPCurve;
+       }
+       else
+@@ -2513,6 +2542,8 @@ bool ShapeUpgrade_UnifySameDomain::MergeSubSeq(
+     if (NeedUnion)
+     {
+       OutEdge = GlueEdgesWith3DCurves(theChain, VF, VL);
++      // pcurves as for lines and circles: in the period of the chain's own pcurves
++      UnionPCurves(theChain, OutEdge);
+       return true;
+     }
+   }
+@@ -3160,6 +3191,9 @@ static void SetFixWireModes(ShapeFix_Face& theSff)
+   aFixWire->ModifyRemoveLoopMode()                = 0;
+   aFixWire->FixGapsByRangesMode()                 = false;
+   aFixWire->FixSmallMode()                        = 0;
++  // the merged edges keep their pcurves in the period of their face; shifting each wire on its own
++  // into the surface's period window can put the wires of one face a period apart
++  aFixWire->FixShiftedMode() = 0;
+ }
+ 
+ //=======================================================================
