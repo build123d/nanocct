@@ -4065,35 +4065,35 @@ The Python additions of Design.md, section 2.
     assert [GeomAbs_CurveType(t) for t in edge_types] == [circle, line, circle]   # aligned with the counts
     ```
 
-#### Case 2: an unfixed OCCT bug
+#### Case 2: an OCCT bug (deprecated: nanocct patches OCCT instead)
 
 - **C++ Idiom**
 
-    (second reason, rare) An OCCT bug that hits often, is reported upstream and is not fixed there
+    (second reason, retired) An OCCT bug that hits often, is reported upstream and is not fixed there
 
 - **OCCT examples**
 
     - `ShapeUpgrade_UnifySameDomain::ShapeUpgrade_UnifySameDomain(const TopoDS_Shape& aShape, const bool UnifyEdges = true, const bool UnifyFaces = true, const bool ConcatBSplines = false)` (the class the AddOn mirrors)
     - `void ShapeUpgrade_UnifySameDomain::UnionPCurves(const NCollection_Sequence<TopoDS_Shape>& theChain, TopoDS_Edge& theEdge)` (protected)
     - `static void Geom2dConvert::ConcatC1(NCollection_Array1<occ::handle<Geom2d_BSplineCurve>>& ArrayOfCurves, const NCollection_Array1<double>& ArrayOfToler, occ::handle<NCollection_HArray1<int>>& ArrayOfIndices, occ::handle<NCollection_HArray1<occ::handle<Geom2d_BSplineCurve>>>& ArrayOfConcatenated, bool& ClosedFlag, const double ClosedTolerance)`
-    - `bool Geom2dConvert_CompCurveToBSplineCurve::Add(const occ::handle<Geom2d_BoundedCurve>& NewCurve, const double Tolerance, const bool After = false)` (the default `After = false` is the bug)
+    - `bool Geom2dConvert_CompCurveToBSplineCurve::Add(const occ::handle<Geom2d_BoundedCurve>& NewCurve, const double Tolerance, const bool After = false)` (the default `After = false` is the first defect)
 
 - **Rule**
 
-    - The purpose is temporary: when OCCT fixes the bug, the callers go back to the OCCT class and the AddOn is deleted.
-    - So every such AddOn carries **a canary test asserting that plain OCCT still fails on the reproducer** — when an OCCT update makes it fail, that is the signal to remove it — and a test that its members' `__nb_signature__` entries are among the OCCT binding's.
-    - First case, `AddOns.ShapeClean.ShapeUpgrade_UnifySameDomain` (`src/cpp/AddOns/ShapeClean.cpp`), for **OCCT issue #1541**: `Geom2dConvert::ConcatC1` calls `Geom2dConvert_CompCurveToBSplineCurve::Add` without `After = true` (`Geom2dConvert.cxx:1444`; the 3D twin passes it, `GeomConvert.cxx:1298`), so when `UnionPCurves` merges a full circle made of >= 2 arcs with a non-line pcurve on a non-planar face, the pcurve starts at the wrong junction. nanocct's OCCT patch 0015 fixes it (`deps/occt-patches/PATCHES.md`), and its canary test is gone.
+    - Such a bug is fixed by a patch to OCCT (`deps/occt-patches`, [PATCHES.md](../deps/occt-patches/PATCHES.md)), not by an AddOn: a patch is part of OCCT, so OCCT's own tests (the DRAW test grid and OpenCascadeGTest) run over it, and each patch comes with its generalization set and a regression run.
+    - The one AddOn of this kind, `AddOns.ShapeClean.ShapeUpgrade_UnifySameDomain` (`src/cpp/AddOns/ShapeClean.cpp`), is **deprecated**: nanocct's OCCT patches 0015, 0016 and 0017 fix its three defects, and build123d uses `nanocct.ShapeUpgrade.ShapeUpgrade_UnifySameDomain`. Constructing the AddOn emits a `DeprecationWarning`; it is kept so that code importing it keeps working, and leaving it is an import change (a test checks that its members' `__nb_signature__` entries are among the OCCT binding's).
+    - First case, for **OCCT issue #1541** (patch 0015): `Geom2dConvert::ConcatC1` calls `Geom2dConvert_CompCurveToBSplineCurve::Add` without `After = true` (`Geom2dConvert.cxx:1444`; the 3D twin passes it, `GeomConvert.cxx:1298`), so when `UnionPCurves` merges a full circle made of >= 2 arcs with a non-line pcurve on a non-planar face, the pcurve starts at the wrong junction.
     - The edge tolerance inflates to ~0.6 and `ShapeFix_Wire::FixDegenerated` replaces the edge in the spherical face with a degenerated one.
     - build123d runs the class after every boolean.
     - A sphere cut from a box with its centre outside the box broke in 53 of 300 random orientations (centre inside: 0 of 300).
     - The workaround touches only that case: a face pass, then the edge pass with enough junction vertices of each such circle kept that no closed pcurve loop is concatenated, then those circles merged with `Add(..., After = true)` and the three histories composed.
     - The face pass has to come first — on the raw cut the junctions still touch the edges between the faces being merged, and detection finds 0 vertices against 2 after it.
     - Measured: identical face/edge/vertex counts, validity and tolerance to the Python original (`safe_clean.py`) on 600 random cuts, 0 invalid results against OCCT's 29; build123d's suite with the workaround in both call sites, 2 465 IDs, no behavioural difference; ~0.19 ms per clean in Python, so R-ADDON's first reason does not apply — correctness does.
-    - Second case, in the same class (step 6 in `ShapeClean.cpp`): when `UnionPCurves` merges a chain of edges, the 2D concatenation of their pcurves gets a different parameter range than the 3D concatenation gave the merged curve (4.0 against 2.0 for a hole's four B-spline pieces), so its range check discards the correct pcurve and projects the 3D curve onto the surface again (`ShapeConstruct_ProjectCurveOnSurface`). nanocct's OCCT patch 0016 fixes it (`deps/occt-patches/PATCHES.md`), and its canary test is gone.
-    - The projection does not know the face's UV domain: on a periodic surface a loop that starts on the period line lands one period away, and the face is invalid (`BRepCheck_InvalidImbricationOfWires`) — build123d #1123 and #1363, a hole through a cylindrical face whose UV domain straddles the period line.
+    - Second case, in the same class (step 6 in `ShapeClean.cpp`, patch 0016): the edge pass merges a chain of B-spline edges in 3D only (`GlueEdgesWith3DCurves`), without pcurves; its `ShapeFix_Face` then projects the merged curve onto the surface, and `ShapeFix_Wire::FixShifted` moves each wire on its own by whole periods into the surface's period window.
+    - On a face across the period line a hole's loop can end up one period away from the rest of the face, and the face is invalid — build123d #1123 and #1363, a hole through a cylindrical face whose UV domain straddles the period line.
     - On a face the edge pass left invalid, the workaround compares each merged pcurve on a U- or V-periodic face with one of its pieces at an interior point of that piece and, where they differ by whole periods, translates it back (not at a vertex: a pcurve that wraps a period, a hole's loop around the tool's own cylinder, has two UV positions for its closing vertex); a translation is exact and the merge itself stays (same face/edge/vertex counts as OCCT's result), and it is kept only if the face is valid then. Valid faces and seam edges are left to OCCT: comparing with the pieces alone shifted correct pcurves on cylinders and tori in build123d's examples (a merged pcurve can sit a period away from its pieces and be right), and the fillets after those booleans failed.
     - Measured: the gap is exactly one period (residual 0 after the shift); both build123d reproducers valid with the raw boolean's volume; whether it hits depends only on where the hole's junction vertices fall (the tool cylinder's own seam: -Z and +Y break, +Z and -Y do not).
-    - Third case, in the same class (step 0, around the face pass): merging two same-domain faces on elementary surfaces of opposite handedness (a face and its mirror image), `TransformPCurves` maps the mirrored face's pcurves correctly only up to a whole period (u mirrored, 2pi added, the unsigned angle added), and its same-pcurve check (|du| > period / 2) makes the shared edge a false seam; the pair is built as two faces, one not closed, or the merge is abandoned (`isWireBuildingFailed`) after the pcurves were already shifted, which is not undone — build123d #902, a mirrored revolved part. OCCT also changes the input shape there, with or without `SetSafeInputMode`. nanocct's OCCT patch 0017 fixes it (`deps/occt-patches/PATCHES.md`), and its canary test is gone.
+    - Third case, in the same class (step 0, around the face pass; patch 0017): merging two same-domain faces on elementary surfaces of opposite handedness (a face and its mirror image), `TransformPCurves` maps the mirrored face's pcurves correctly only up to a whole period (u mirrored, 2pi added, the unsigned angle added), and its same-pcurve check (|du| > period / 2) makes the shared edge a false seam; the pair is built as two faces, one not closed, or the merge is abandoned (`isWireBuildingFailed`) after the pcurves were already shifted, which is not undone — build123d #902, a mirrored revolved part. OCCT also changes the input shape there, with or without `SetSafeInputMode`.
     - The workaround keeps the pcurves of every face on a periodic surface before the face pass; after it, for an invalid output face it made, or kept with replaced pcurves, it gives the group (the output faces on that surface) back its input faces with their own pcurves (`BRepTools_ReShape`), kept only if those faces are valid then. Measured: a hollow quarter-sphere shell fused with its mirror image breaks in 8 of 8 placements touching the mirror plane, repaired in all with the volume unchanged; build123d #902 valid with the test's volume.
     - All three workarounds step by step, without the code: [AddOns.md](AddOns.md).
     - Only what build123d calls is mirrored (constructor, `AllowInternalEdges`, `Build`, `Shape`, `History`).
@@ -4101,12 +4101,12 @@ The Python additions of Design.md, section 2.
 - **Python**
 
     - A class in `nanocct.AddOns.<Concern>` with the **OCCT class's own name** and, for each member it has, the signature, defaults and docstring of nanocct's binding of that class, so that a caller switches back by changing the import only.
-    - **OCCT's source is never patched** (side effects unknown).
+    - A new OCCT defect of this kind gets a patch to OCCT's source, not a class here.
 
 - **Python examples**
 
     ```python
-    from nanocct.AddOns.ShapeClean import ShapeUpgrade_UnifySameDomain as Workaround
+    from nanocct.AddOns.ShapeClean import ShapeUpgrade_UnifySameDomain as Workaround   # deprecated: it warns
     from nanocct.BRepAlgoAPI import BRepAlgoAPI_Cut
     from nanocct.BRepCheck import BRepCheck_Analyzer
     from nanocct.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeSphere

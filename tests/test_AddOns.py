@@ -6,11 +6,17 @@ of `AddOns.Tessellator.NormalsFromSurface(...)` can see at a glance that it is o
 Both helpers exist because a zero-copy view cannot express them. A view moves data that is already there;
 these *compute*, one OCCT call per node or per edge, and that loop has to stay out of Python.
 """
+import warnings
+
 import numpy as np
 import pytest
 
 from nanocct import (AddOns, BRep, BRepBuilderAPI, BRepMesh, BRepPrimAPI, BRepTools, GeomAbs, NCollection, TopAbs,
                      TopExp, TopLoc, TopoDS, gp)
+
+# AddOns.ShapeClean is deprecated (nanocct's OCCT patches 0015-0017 fix what it works around); the tests below
+# construct it on purpose. test_shape_clean_is_deprecated checks the warning itself.
+pytestmark = pytest.mark.filterwarnings("ignore:nanocct.AddOns.ShapeClean:DeprecationWarning")
 
 
 @pytest.fixture(scope="module")
@@ -229,6 +235,17 @@ def _volume(shape):
     props = GProp.GProp_GProps()
     BRepGProp.BRepGProp.VolumeProperties_s(shape, props)
     return props.Mass()
+
+
+def test_shape_clean_is_deprecated(closed_circle_cut):
+    """Constructing the AddOn warns and names the class to use; a warning turned into an error stops the construction."""
+    with pytest.warns(DeprecationWarning, match="use nanocct.ShapeUpgrade.ShapeUpgrade_UnifySameDomain") as record:
+        _ADDON(closed_circle_cut, True, True, True)
+    assert record[0].filename == __file__                    # it points at the caller's line
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        with pytest.raises(DeprecationWarning):
+            _ADDON(closed_circle_cut, True, True, True)
 
 
 def test_shape_clean_carries_the_occt_name_and_signatures():

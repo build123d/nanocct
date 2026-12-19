@@ -41,7 +41,7 @@ From principle 3 (see [Pythonic-OCCT.md](https://github.com/build123d/nanocct/bl
 
 _nanocct_ ships a few selected **AddOns** ([Design 7](https://github.com/build123d/nanocct/blob/main/docs/Binding-Rules.md), R-ADDON): 
 - C++ helpers where a Python loop over OCCT calls would dominate (`nanocct.AddOns.Tessellator`) 
-- Workarounds (not patches and very rarely) for OCCT bugs that hit often and are not fixed upstream — each with a test that fails once OCCT fixes the bug, so it can be removed again (`nanocct.AddOns.ShapeClean.ShapeClean`)
+- Workarounds for OCCT bugs that hit often (`nanocct.AddOns.ShapeClean`), deprecated: nanocct now fixes such bugs with patches to OCCT (`deps/occt-patches`), so that OCCT's own tests run over the fixes
 
 
 ## Validation

@@ -1440,7 +1440,7 @@ each sub-shape the transformation that is associated with S.
 
 *Binding rule: R-ADDON ([Design 2, Python additions](docs/Design.md#python-additions))*
 
-`nanocct.AddOns` is the one package that is not OCCT. Everything under an OCCT package name is a 1:1 binding; what nanocct adds of its own lives here, so that the 1:1 rule holds everywhere else. There are two reasons for an AddOn: a computation where a loop over OCCT calls in Python would dominate (`AddOns.Tessellator`), and a workaround for an OCCT bug that is reported upstream and not fixed yet (`AddOns.ShapeClean`).
+`nanocct.AddOns` is the one package that is not OCCT. Everything under an OCCT package name is a 1:1 binding; what nanocct adds of its own lives here, so that the 1:1 rule holds everywhere else. The reason for an AddOn is a computation where a loop over OCCT calls in Python would dominate (`AddOns.Tessellator`). `AddOns.ShapeClean`, a workaround for OCCT bugs, is deprecated: nanocct now fixes such bugs with patches to OCCT.
 
 ### Tessellator
 
@@ -1556,9 +1556,9 @@ In [7]: %timeit edge_segments_py(boxes)
 | `NormalsFromSurface`, 5153 nodes | 85.4&nbsp;μs&nbsp;±&nbsp;625&nbsp;ns | 2.26&nbsp;ms&nbsp;±&nbsp;12.1&nbsp;μs | 26×    |
 | `EdgeSegments`, 12000 edges      | 3.42&nbsp;ms&nbsp;±&nbsp;179&nbsp;μs | 53.5&nbsp;ms&nbsp;±&nbsp;455&nbsp;μs  | 16×    |
 
-### ShapeClean
+### ShapeClean (deprecated)
 
-`AddOns.ShapeClean.ShapeUpgrade_UnifySameDomain` works around OCCT issue #1541: when OCCT's `ShapeUpgrade_UnifySameDomain` merges a full circle made of two or more arcs on a curved face, it concatenates the curves in the face's parameter space from the wrong end, and the resulting shape is invalid. It also puts back an edge whose curve in the face's parameter space OCCT, after merging the edge from several pieces, recomputes one period away on a periodic face (a hole through a cylindrical face across its period line), which leaves the face invalid too, and it repairs the merge of a face with its mirror image, which OCCT builds as two faces or leaves half done. The AddOn has OCCT's class name and the same signatures for the members it has (the constructor with the shape and the flags, `AllowInternalEdges`, `Build`, `Shape`, `History`), so for code that uses these, switching between the two is an import change. It is removed once OCCT fixes the bug; a test signals that moment. What it does, step by step: [docs/AddOns.md](docs/AddOns.md).
+`AddOns.ShapeClean.ShapeUpgrade_UnifySameDomain` works around three defects of OCCT's `ShapeUpgrade_UnifySameDomain`: a full circle made of two or more arcs on a curved face had its curve in the face's parameter space concatenated from the wrong end (OCCT issue #1541); after merging an edge from several pieces, OCCT could put that curve one period away on a periodic face (a hole through a cylindrical face across its period line); and a face merged with its mirror image came out as two faces or half done. nanocct's OCCT patches 0015, 0016 and 0017 fix all three in OCCT itself ([PATCHES.md](deps/occt-patches/PATCHES.md)), so the AddOn is deprecated: use `nanocct.ShapeUpgrade.ShapeUpgrade_UnifySameDomain`. The AddOn has OCCT's class name and the same signatures for the members it has (the constructor with the shape and the flags, `AllowInternalEdges`, `Build`, `Shape`, `History`), so leaving it is an import change; constructing it emits a `DeprecationWarning`. What it does, step by step: [docs/AddOns.md](docs/AddOns.md).
 
 ```python
 In [8]: from nanocct import BRepAlgoAPI, BRepCheck, ShapeUpgrade
@@ -1575,8 +1575,12 @@ In [8]: from nanocct import BRepAlgoAPI, BRepCheck, ShapeUpgrade
    ...:     return u.Shape()
 
 In [9]: BRepCheck.BRepCheck_Analyzer(unify(ShapeUpgrade.ShapeUpgrade_UnifySameDomain, cut)).IsValid()
-Out[9]: False
+Out[9]: True
 
-In [10]: BRepCheck.BRepCheck_Analyzer(unify(ShapeUpgrade_UnifySameDomain, cut)).IsValid()
-Out[10]: True
+In [10]: import warnings
+    ...: with warnings.catch_warnings(record=True) as caught:
+    ...:     warnings.simplefilter("always")
+    ...:     unify(ShapeUpgrade_UnifySameDomain, cut)
+    ...: caught[0].message
+Out[10]: DeprecationWarning("nanocct.AddOns.ShapeClean.ShapeUpgrade_UnifySameDomain is deprecated: nanocct's OCCT patches 0015-0017 fix the defects it works around; use nanocct.ShapeUpgrade.ShapeUpgrade_UnifySameDomain")
 ```

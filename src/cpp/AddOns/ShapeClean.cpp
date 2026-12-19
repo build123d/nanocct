@@ -1,4 +1,7 @@
-// nanocct.AddOns.ShapeClean -- a workaround for an OCCT bug, not an addition. It is removed again once OCCT is fixed.
+// nanocct.AddOns.ShapeClean -- DEPRECATED workarounds for three OCCT defects, not an addition. nanocct's OCCT patches
+// 0015, 0016 and 0017 (deps/occt-patches/PATCHES.md) fix the three defects in OCCT itself, so
+// nanocct.ShapeUpgrade.ShapeUpgrade_UnifySameDomain is the class to use; constructing this one emits a
+// DeprecationWarning. It is kept so that code importing it keeps working.
 //
 // The bug (OCCT issue #1541, open, unfixed on master 3d097a0328). ShapeUpgrade_UnifySameDomain::UnionPCurves hands
 // the pcurves of a circle's arcs, in chain order, to Geom2dConvert::ConcatC1, which joins them with
@@ -20,13 +23,12 @@
 //   4. merge each protected circle into one closed edge, concatenating its pcurves with After = true,
 //   5. compose the three histories.
 //
-// A second defect of the same edge pass, worked around in step 6 below. When UnionPCurves merges a chain of edges,
-// the 2D concatenation of their pcurves gets a different parameter range than the 3D concatenation gave the merged
-// curve (measured: 4.0 against 2.0 for a hole's four B-spline pieces), so its range check discards the correct
-// pcurve and projects the 3D curve onto the surface again. The projection knows nothing of the face's UV domain: on
-// a periodic surface a loop that starts on the period line lands one period away from the rest of the face, and the
-// face is invalid (BRepCheck_InvalidImbricationOfWires). build123d #1123 and #1363 hit it: a hole through a
-// cylindrical face whose UV domain straddles the period line.
+// A second defect of the same edge pass, worked around in step 6 below. A chain of B-spline edges is merged in 3D
+// only (GlueEdgesWith3DCurves), without pcurves; the edge pass's ShapeFix_Face then projects the merged curve onto the
+// surface and ShapeFix_Wire::FixShifted moves each wire on its own by whole periods into the surface's period window.
+// On a face across the period line a hole's loop can end up one period away from the rest of the face, and the face
+// is invalid. build123d #1123 and #1363 hit it: a hole through a cylindrical face whose UV domain straddles the period
+// line.
 //   6. on a face the edge pass left invalid, put each merged pcurve back where its pieces were: where it differs from
 //      one of them by whole periods at an interior point of that piece, translate it by those periods, and keep the
 //      translation only if the face is valid then. A translation is exact; the merge itself stays. Valid faces are not
@@ -43,9 +45,8 @@
 //      OCCT made or kept is invalid, give its group (the output faces on its surface) back its input faces with their
 //      own pcurves, kept only if those faces are valid then. Merges OCCT gets right stay.
 //
-// Removal: the class carries OCCT's name and the members build123d uses, with OCCT's signatures, so reverting is
-// changing the import back to nanocct.ShapeUpgrade. tests/test_AddOns.py holds the canaries that fail once OCCT
-// produces a valid shape on the reproducers -- that is the signal to delete the workaround (Binding-Rules.md R-ADDON).
+// Deprecation: the class carries OCCT's name and the members build123d uses, with OCCT's signatures, so moving to
+// nanocct.ShapeUpgrade.ShapeUpgrade_UnifySameDomain is changing the import (Binding-Rules.md R-ADDON).
 #include "nanocct_common.h"
 
 #include <BRepAdaptor_Curve.hxx>
@@ -819,15 +820,33 @@ void nanocct_def_ShapeClean(nb::module_ &m)
     using Cls = nanocct_addons::ShapeUpgrade_UnifySameDomain;
     // Signatures, defaults and docstrings as nanocct.ShapeUpgrade.ShapeUpgrade_UnifySameDomain binds them.
     nb::class_<Cls>(m, "ShapeUpgrade_UnifySameDomain",
-                    "ShapeUpgrade_UnifySameDomain with two OCCT defects worked around: a full circle made of two "
+                    "Deprecated: nanocct's OCCT patches 0015, 0016 and 0017 fix the three defects this class works "
+                    "around in OCCT itself; use nanocct.ShapeUpgrade.ShapeUpgrade_UnifySameDomain. "
+                    "ShapeUpgrade_UnifySameDomain with three OCCT defects worked around: a full circle made of two "
                     "or more arcs on a non-planar face is merged with correctly concatenated pcurves instead of an "
-                    "invalid, tolerance-inflated edge (OCCT issue #1541), and a merged edge whose pcurve OCCT "
-                    "re-projects one period away on a periodic face is moved back to where its pieces were. "
-                    "Everything else is OCCT's own ShapeUpgrade_UnifySameDomain, run as a face pass followed by an "
-                    "edge pass. Remove once OCCT is fixed.")
-        .def(nb::init<const TopoDS_Shape &, bool, bool, bool>(), nb::arg("aShape"), nb::arg("UnifyEdges") = true,
-             nb::arg("UnifyFaces") = true, nb::arg("ConcatBSplines") = false,
-             "Constructor defining input shape and necessary flags.\nIt does not perform unification.")
+                    "invalid, tolerance-inflated edge (OCCT issue #1541), a merged edge whose pcurve OCCT puts one "
+                    "period away on a periodic face is moved back to where its pieces were (build123d #1123, #1363), "
+                    "and a group of faces OCCT's face pass broke while merging a face with its mirror image gets its "
+                    "input faces back (build123d #902). Everything else is OCCT's own "
+                    "ShapeUpgrade_UnifySameDomain, run as a face pass followed by an edge pass.")
+        .def(
+            "__init__",
+            [](Cls *self, const TopoDS_Shape &aShape, bool UnifyEdges, bool UnifyFaces, bool ConcatBSplines) {
+                // stack level 1: the warning names the Python line that constructs the object
+                if (PyErr_WarnEx(PyExc_DeprecationWarning,
+                                 "nanocct.AddOns.ShapeClean.ShapeUpgrade_UnifySameDomain is deprecated: nanocct's OCCT "
+                                 "patches 0015-0017 fix the defects it works around; use "
+                                 "nanocct.ShapeUpgrade.ShapeUpgrade_UnifySameDomain",
+                                 1)
+                    < 0)
+                {
+                    throw nb::python_error(); // the warning was turned into an error
+                }
+                new (self) Cls(aShape, UnifyEdges, UnifyFaces, ConcatBSplines);
+            },
+            nb::arg("aShape"), nb::arg("UnifyEdges") = true, nb::arg("UnifyFaces") = true,
+            nb::arg("ConcatBSplines") = false,
+            "Constructor defining input shape and necessary flags.\nIt does not perform unification.")
         .def("AllowInternalEdges", &Cls::AllowInternalEdges, nb::arg("theValue"),
              "Sets the flag defining whether it is allowed to create\ninternal edges inside merged faces in the case "
              "of non-manifold\ntopology. Without this flag merging through multi connected edge\nis forbidden. "

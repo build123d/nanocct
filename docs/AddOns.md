@@ -1,6 +1,8 @@
-# AddOns: workarounds for OCCT bugs
+# AddOns: workarounds for OCCT bugs (deprecated)
 
-`nanocct.AddOns.ShapeClean.ShapeUpgrade_UnifySameDomain` is a drop-in replacement for OCCT's `ShapeUpgrade_UnifySameDomain`: same class name, same signatures for the members it has (constructor, `AllowInternalEdges`, `Build`, `Shape`, `History`). Importing it from `nanocct.ShapeUpgrade` gives OCCT's behaviour, importing it from `nanocct.AddOns.ShapeClean` gives OCCT's behaviour with three defects worked around. OCCT's source is not patched and no OCCT code is copied; all three workarounds only call OCCT's public API. Each has a canary test in `tests/test_AddOns.py` that fails once OCCT fixes the defect: then the workaround is deleted (Binding-Rules.md R-ADDON).
+**Deprecated.** nanocct's OCCT patches 0015, 0016 and 0017 fix the three defects below in OCCT itself ([PATCHES.md](../deps/occt-patches/PATCHES.md)), where OCCT's own tests run over them. Use `nanocct.ShapeUpgrade.ShapeUpgrade_UnifySameDomain`; constructing `nanocct.AddOns.ShapeClean.ShapeUpgrade_UnifySameDomain` emits a `DeprecationWarning`. The AddOn is kept so that code importing it keeps working; this page documents what it does.
+
+`nanocct.AddOns.ShapeClean.ShapeUpgrade_UnifySameDomain` is a drop-in replacement for OCCT's `ShapeUpgrade_UnifySameDomain`: same class name, same signatures for the members it has (constructor, `AllowInternalEdges`, `Build`, `Shape`, `History`), so leaving it is an import change. It runs OCCT's `ShapeUpgrade_UnifySameDomain` with three defects worked around; no OCCT code is copied, all three workarounds only call OCCT's public API.
 
 The class runs OCCT's unification as two passes, a face pass and then an edge pass, so that the steps below can sit between and after them.
 

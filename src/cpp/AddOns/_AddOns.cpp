@@ -11,7 +11,8 @@
 //         Tessellator                       (Tessellator.cpp)
 //             NormalsFromSurface
 //             EdgeSegments
-//         ShapeClean                        (ShapeClean.cpp -- a workaround for an OCCT bug, removed once OCCT is fixed)
+//         ShapeClean                        (ShapeClean.cpp -- deprecated workarounds for OCCT bugs that nanocct's OCCT
+//                                            patches 0015-0017 fix)
 //             ShapeUpgrade_UnifySameDomain
 //
 // This file only builds the module tree; each concern lives in its own source file.
@@ -40,9 +41,11 @@ NB_MODULE(_AddOns, m) {
 
     nanocct_def_Tessellator(m_Tess);
 
-    // a workaround for an OCCT bug, not an addition: it carries OCCT's class name so that dropping it is an import
-    // change (Binding-Rules.md R-ADDON, OCCT issue #1541)
-    nb::module_ m_Clean = m_AddOns.def_submodule("ShapeClean", "Workarounds for OCCT shape-cleaning bugs");
+    // deprecated workarounds for OCCT bugs, not an addition: nanocct's OCCT patches 0015-0017 fix them; the class
+    // carries OCCT's class name so that leaving it is an import change (Binding-Rules.md R-ADDON)
+    nb::module_ m_Clean = m_AddOns.def_submodule("ShapeClean",
+                                                 "Deprecated: workarounds for OCCT shape-cleaning bugs that nanocct's "
+                                                 "OCCT patches 0015-0017 fix");
     m_Clean.attr("__name__") = "nanocct.AddOns.ShapeClean";
     sys_modules["nanocct.AddOns.ShapeClean"] = m_Clean;
     sys_modules["nanocct._AddOns.AddOns.ShapeClean"] = m_Clean;
