@@ -371,12 +371,13 @@ def test_shape_clean_leaves_unshifted_merges_alone(tool_xdir):
         assert len(_subshapes(ours, kind)) == len(_subshapes(theirs, kind))
 
 
-# ---- AddOns.ShapeClean: a face merged with its mirror image -------------------------------------------------------------
+# ---- AddOns.ShapeClean: a face merged with its mirror image, which nanocct's OCCT patch 0017 fixes ----------------------
 #
 # The reproducer is build123d #902 reduced to one pair: a hollow quarter-sphere shell and its mirror image, fused. The two
-# halves share the mirror edge and lie on spheres of opposite handedness. The face pass maps the mirrored half's pcurves
-# onto the other sphere one period away, takes the shared edge for a seam and builds the pair as two faces, one not
-# closed -- or abandons the merge after it has shifted the pcurves. The AddOn gives such a group its input faces back.
+# halves share the mirror edge and lie on spheres of opposite handedness. Unpatched OCCT's face pass maps the mirrored
+# half's pcurves onto the other sphere one period away, takes the shared edge for a seam and builds the pair as two faces,
+# one not closed -- or abandons the merge after it has shifted the pcurves. The AddOn gives such a group its input faces
+# back.
 
 
 def _mirrored_quarter_shells(start_degrees, mirror_normal):
@@ -391,24 +392,15 @@ def _mirrored_quarter_shells(start_degrees, mirror_normal):
     return BRepAlgoAPI.BRepAlgoAPI_Fuse(shell, BRepBuilderAPI.BRepBuilderAPI_Transform(shell, mirror, True).Shape()).Shape()
 
 
-def test_occt_still_breaks_the_mirrored_merge():
-    """The canary. When this fails, OCCT merges a face with its mirror image validly: delete RunFacePass's repair
-    (step 0 in ShapeClean.cpp) and this block (Binding-Rules.md R-ADDON)."""
-    fused = _mirrored_quarter_shells(0, (0, 1, 0))
-    assert BRepCheck.BRepCheck_Analyzer(fused).IsValid()                    # the boolean itself is fine
-    assert not BRepCheck.BRepCheck_Analyzer(_unify(_OCCT, fused).Shape()).IsValid(), (
-        "ShapeUpgrade_UnifySameDomain now merges the mirrored pair validly. Remove step 0 of nanocct.AddOns.ShapeClean "
-        "(the repair in RunFacePass).")
-
-
 @pytest.mark.parametrize("start_degrees, mirror_normal", [(0, (0, 1, 0)), (90, (1, 0, 0)), (180, (0, 1, 0))],
                          ids=["0-xz", "90-yz", "180-xz"])
 def test_shape_clean_repairs_the_mirrored_merge(start_degrees, mirror_normal):
-    """The pair OCCT broke is given back its input faces: valid, volume kept, as many faces as OCCT's result."""
+    """Unpatched OCCT broke these pairs, and the AddOn gave them back their input faces; with patch 0017 OCCT merges them
+    validly: both results valid, volume kept, as many faces as OCCT's result."""
     ours = _unify(_ADDON, _mirrored_quarter_shells(start_degrees, mirror_normal)).Shape()
     theirs = _unify(_OCCT, _mirrored_quarter_shells(start_degrees, mirror_normal)).Shape()
     raw = _mirrored_quarter_shells(start_degrees, mirror_normal)
-    assert not BRepCheck.BRepCheck_Analyzer(theirs).IsValid()
+    assert BRepCheck.BRepCheck_Analyzer(theirs).IsValid()
     assert BRepCheck.BRepCheck_Analyzer(ours).IsValid()
     assert abs(_volume(ours) - _volume(raw)) < 1e-6 * _volume(raw)
     assert len(_subshapes(ours, _FACE)) == len(_subshapes(theirs, _FACE))

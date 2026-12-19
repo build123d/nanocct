@@ -1,0 +1,147 @@
+nanocct's patch to OCCT 8.0.2, under OCCT's licence:
+SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+ShapeUpgrade_UnifySameDomain.cxx, TransformPCurves and ReconstructMissedSeam: the face pass merges faces on the same
+surface, maps the pcurves of a face on a moved or mirrored copy of the reference face's surface onto that surface
+(TransformPCurves), and builds the merged face's wires, putting back a seam where they cross the period
+(ReconstructMissedSeam). For a surface of the other handedness, a face and its mirror image, three things went wrong:
+- the pcurves were turned by the unsigned angle between the X axes, which maps them right only where it is 0 or pi;
+- they were mapped right only up to whole periods (2pi is added), so an edge the face shares with the reference face
+  could land a period away from its pcurve there, and the check whether it is the same pcurve then made it a seam;
+- where the merged faces make a full revolution, ReconstructMissedSeam turned a seam edge that ends at the current
+  vertex round only if its other side lies a period away; on a cylinder, whose seam ends differ in v, a seam edge
+  stored the other way round was skipped, the wire could not be closed, and the merge was given up after the pcurves
+  had been changed.
+
+The case: a revolved part mirrored (build123d #902). The merged sphere face came out invalid (BRepCheck), with a
+volume of 296161.1051 instead of 207159.3645, twice the half.
+
+The patch: the signed angle (AngleWithRef, as for a surface of the same handedness); for a mirrored surface, the
+period in which an edge shared with the reference face keeps its pcurve there, so that only another shared edge of a
+full revolution becomes the seam; and a seam edge that ends at the current vertex is turned round first.
+
+Proof: broken means invalid, an edge tolerance above 1e-3, or a volume more than 1e-6 (relative) off the boolean's.
+Pieces of rings of revolution (cylinder, cone, sphere and torus profiles, 20 to 180 degrees, turned at random) fused
+with their mirror image across a boundary meridian, 200 cases: 48 of 162 with one shared edge and 30 of 38 full
+revolutions broken before, none after; their volumes are twice the piece's. Two quarter sphere shells mirrored, in
+eight placements touching the mirror plane: all 8 broken before, none after; two placements clear of it: unchanged.
+The #902 model: valid, 207159.3645. Pieces with a rotated copy and full revolutions of 2 to 4 copies, 120 cases, and
+pieces mirrored across a plane perpendicular to the axis, 90 cases: none broken before or after. Of the results that
+were right before, 61 change their volume by at most 1.05e-8 and 19 are merged further (a full revolution of mirrored
+pieces into one face per surface), valid with the same volume. Ablation: without the signed angle 1 case stays broken
+(X axes 178.1 degrees apart: a volume 34.5 short, an edge tolerance of 0.79), without the period 36, without the seam
+turned round 8 (the cylinder rings).
+
+diff --git a/src/ModelingAlgorithms/TKShHealing/ShapeUpgrade/ShapeUpgrade_UnifySameDomain.cxx b/src/ModelingAlgorithms/TKShHealing/ShapeUpgrade/ShapeUpgrade_UnifySameDomain.cxx
+--- a/src/ModelingAlgorithms/TKShHealing/ShapeUpgrade/ShapeUpgrade_UnifySameDomain.cxx
++++ b/src/ModelingAlgorithms/TKShHealing/ShapeUpgrade/ShapeUpgrade_UnifySameDomain.cxx
+@@ -870,6 +870,15 @@
+     TopoDS_Vertex aFirstVertex, aLastVertex;
+     TopExp::Vertices(anEdge, aFirstVertex, aLastVertex, true);
+ 
++    if (!aFirstVertex.IsSame(theCurVertex) && aLastVertex.IsSame(theCurVertex)
++        && BRep_Tool::IsClosed(anEdge, theFrefFace))
++    {
++      // the seam ends at the current vertex: walk it the other way, also where its other side is
++      // not a period away (a seam whose ends differ in the parameter that is not periodic)
++      anEdge.Reverse();
++      aPC = BRep_Tool::CurveOnSurface(anEdge, theFrefFace, Param1, Param2);
++      TopExp::Vertices(anEdge, aFirstVertex, aLastVertex, true);
++    }
+     if ((aFirstVertex.IsSame(theCurVertex) || aLastVertex.IsSame(theCurVertex))
+         && BRep_Tool::IsClosed(anEdge, theFrefFace))
+     {
+@@ -1126,19 +1135,14 @@
+       Y_Reverse = true;
+     }
+ 
+-    if (!X_Reverse && !Y_Reverse)
++    // the signed angle, also for a mirrored surface: the unsigned one maps it right only where it
++    // is 0 or pi
++    gp_Dir DirRef = VdirRefSurf;
++    if (!AxisOfRefSurf.Direct())
+     {
+-      gp_Dir DirRef = VdirRefSurf;
+-      if (!AxisOfRefSurf.Direct())
+-      {
+-        DirRef.Reverse();
+-      }
+-      anAngle = XdirRefSurf.AngleWithRef(XdirSurfFace, DirRef);
++      DirRef.Reverse();
+     }
+-    else
+-    {
+-      anAngle = XdirRefSurf.Angle(XdirSurfFace);
+-    }
++    anAngle = XdirRefSurf.AngleWithRef(XdirSurfFace, DirRef);
+ 
+     ToRotate = (std::abs(anAngle) > Precision::PConfusion());
+ 
+@@ -1151,6 +1155,56 @@
+     if (!SameSurf(RefSurf, SurfFace))
+     {
+       ToProject = true;
++    }
++  }
++
++  // A mirrored surface's pcurves are mapped right up to whole periods only: choose the period in
++  // which an edge shared with theRefFace keeps its pcurve there. Otherwise a single shared edge
++  // would be taken for a seam below; a seam a full revolution makes shows on another shared edge.
++  double aUShift = 0.;
++  if (X_Reverse && RefSurf->IsUPeriodic())
++  {
++    for (TopExp_Explorer anEx(theFace, TopAbs_EDGE); anEx.More(); anEx.Next())
++    {
++      TopoDS_Edge anE = TopoDS::Edge(anEx.Current());
++      if (BRep_Tool::Degenerated(anE))
++      {
++        continue;
++      }
++      double                    f, l;
++      occ::handle<Geom2d_Curve> aOnRef = BRep_Tool::CurveOnSurface(anE, theRefFace, f, l);
++      if (aOnRef.IsNull())
++      {
++        continue;
++      }
++      TopoDS_Edge anER = anE;
++      anER.Reverse();
++      if (BRep_Tool::CurveOnSurface(anER, theRefFace, f, l) != aOnRef)
++      {
++        continue; // a seam of theRefFace
++      }
++      occ::handle<Geom2d_Curve> aOnFace = BRep_Tool::CurveOnSurface(anE, theFace, f, l);
++      if (aOnFace.IsNull())
++      {
++        continue;
++      }
++      gp_Pnt2d aP = aOnFace->Value(f);
++      if (ToTranslate)
++      {
++        aP.SetY(aP.Y() + aTranslation);
++      }
++      if (Y_Reverse)
++      {
++        aP.SetY(-aP.Y());
++      }
++      aP.SetX(-aP.X() + 2 * M_PI);
++      if (ToRotate)
++      {
++        aP.SetX(aP.X() + anAngle);
++      }
++      const double aPeriod = RefSurf->UPeriod();
++      aUShift              = -aPeriod * std::round((aP.X() - aOnRef->Value(f).X()) / aPeriod);
++      break;
+     }
+   }
+ 
+@@ -1236,6 +1290,10 @@
+       {
+         NewPCurves[ii]->Translate(gp_Vec2d(anAngle, 0.));
+       }
++      if (aUShift != 0.)
++      {
++        NewPCurves[ii]->Translate(gp_Vec2d(aUShift, 0.));
++      }
+     }
+ 
+     anEdge.Orientation(TopAbs_FORWARD);

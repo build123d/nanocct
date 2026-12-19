@@ -57,6 +57,8 @@ Why the midpoint and why only invalid faces: at a vertex a curve that wraps a pe
 
 ## ShapeClean 3: a face merged with its mirror image (build123d #902)
 
+nanocct's OCCT patch 0017 fixes this defect in OCCT itself (`deps/occt-patches/PATCHES.md`): with it, OCCT's `ShapeUpgrade_UnifySameDomain` merges a face with its mirror image validly.
+
 The defect: when the face pass merges two same-domain faces on surfaces of opposite handedness -- a face and its mirror image, e.g. a revolved part mirrored -- it maps the mirrored face's parameter-space curves onto the other surface correctly only up to a whole period. Its check whether the shared edge's new curve is the one it already has then takes that period offset for a second curve, and the shared edge becomes a false seam: the pair is built as two faces, one of them not closed, or the merge is abandoned after the curves were already shifted, which is not undone. The input shape is changed too.
 
 - before OCCT's face pass (ShapeClean 1 step 1): keep the parameter-space curves of every face on a periodic surface as they are
