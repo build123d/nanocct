@@ -1,0 +1,101 @@
+nanocct's patch to OCCT 8.0.2, under OCCT's licence:
+SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+TopOpeBRepBuild_PaveSet.cxx, Prepare: to split an edge, TopOpeBRepBuild sorts the points the data structure has on
+it (paves) and adds the edge's own vertices as bounds; MakeEdges then builds each piece from the paves of an area,
+keeping the first FORWARD and the first REVERSED one. A point can lie outside the edge's parameters: a fillet or a
+chamfer whose end runs over an edge of the face it ends on extends that edge past one of its vertices. With such
+points beyond both vertices the paves were [p0 FORWARD] [first vertex FORWARD] [last vertex REVERSED] [p1 REVERSED],
+and the piece ended at the last vertex instead of at p1.
+
+The case: two interior edges of a block filleted together (build123d #955): both fillets end on the front face and,
+from a radius of 1.90 (the edge ends 1.867 below the top of that face), run over its top edge onto the face above.
+That edge runs between the two fillets; one fillet extends it to -1.10539, the other to 43.1054 (its range is 0 to
+42). The piece was [-1.10539, 42], the two faces were left with open wires (BRepCheck_NotClosed) and the solid with
+158170.819 instead of 158490.024 (radius 5). Each fillet alone was right: its point is the first of its kind.
+
+The patch: an edge vertex is not added as a bound where a point of the same orientation lies beyond it (FORWARD
+before it, REVERSED after it), as the edge then runs past it. Only for an edge with two vertices on a curve that is
+not periodic; points inside the edge's range, and degenerated, closed and periodic edges, are handled as before.
+
+Proof: the fillet of the issue at radii from 1.90 to 8 is valid with the volume of the input plus the two single
+fillets, to 0.001; below 1.90 nothing changes. Reversed order, the mirror image, other angles, a narrower block, a
+chamfer of 3, and all ten interior edges together are valid too (before, invalid). A rib on a plate, its front face
+vertical up to a height h and slanted above, fails above a radius of h minus the plate's thickness (both sides of it
+checked at two heights, above it at two more) and is right with the patch. Fillets and chamfers of boxes, boxes with
+holes and L and cross blocks give the same volumes as before. Outside its own toolkit, TopOpeBRepBuild is used only
+by the fillets and chamfers of ChFi3d and by Draw.
+
+diff --git a/src/ModelingAlgorithms/TKBool/TopOpeBRepBuild/TopOpeBRepBuild_PaveSet.cxx b/src/ModelingAlgorithms/TKBool/TopOpeBRepBuild/TopOpeBRepBuild_PaveSet.cxx
+index 552e91a2..3bd4ce72 100644
+--- a/src/ModelingAlgorithms/TKBool/TopOpeBRepBuild/TopOpeBRepBuild_PaveSet.cxx
++++ b/src/ModelingAlgorithms/TKBool/TopOpeBRepBuild/TopOpeBRepBuild_PaveSet.cxx
+@@ -139,6 +139,46 @@ static bool FUN_islook(const TopoDS_Edge& e)
+   return islook;
+ }
+ 
++// An edge with two vertices on a curve that is not periodic: its parameters run from its first to
++// its last vertex, and a point outside that range lies beyond one of them.
++static bool FUN_isOpenEdge(const TopoDS_Edge& theEdge)
++{
++  TopoDS_Vertex aVF, aVL;
++  TopExp::Vertices(theEdge, aVF, aVL);
++  if (aVF.IsNull() || aVL.IsNull() || aVF.IsSame(aVL))
++  {
++    return false;
++  }
++  double                  aF, aL;
++  occ::handle<Geom_Curve> aC = BRep_Tool::Curve(theEdge, aF, aL);
++  return !aC.IsNull() && !aC->IsPeriodic();
++}
++
++// A point (not an edge vertex) of orientation theOri beyond the parameter theParVE: before it for
++// FORWARD, after it for REVERSED.
++static bool FUN_hasPointBeyond(
++  const NCollection_List<occ::handle<TopOpeBRepBuild_Pave>>& theVertices,
++  const TopAbs_Orientation                                   theOri,
++  const double                                               theParVE)
++{
++  const double                                                  aTol = Precision::PConfusion();
++  NCollection_List<occ::handle<TopOpeBRepBuild_Pave>>::Iterator anIt(theVertices);
++  for (; anIt.More(); anIt.Next())
++  {
++    const occ::handle<TopOpeBRepBuild_Pave>& aPV = anIt.Value();
++    if (aPV->IsShape() || aPV->Vertex().Orientation() != theOri)
++    {
++      continue;
++    }
++    if ((theOri == TopAbs_FORWARD && aPV->Parameter() < theParVE - aTol)
++        || (theOri == TopAbs_REVERSED && aPV->Parameter() > theParVE + aTol))
++    {
++      return true;
++    }
++  }
++  return false;
++}
++
+ //=================================================================================================
+ 
+ void TopOpeBRepBuild_PaveSet::Prepare()
+@@ -182,6 +222,7 @@ void TopOpeBRepBuild_PaveSet::Prepare()
+ 
+   bool isEd            = BRep_Tool::Degenerated(myEdge);
+   int  EdgeVertexCount = 0;
++  bool isOpenEdge      = !isEd && FUN_isOpenEdge(myEdge);
+ 
+   if (myRemovePV)
+   { // jyl + 980217
+@@ -265,6 +306,13 @@ void TopOpeBRepBuild_PaveSet::Prepare()
+           break;
+         }
+       }
++      // a point of the same orientation beyond VE extends the edge past VE (a fillet whose end
++      // runs over the edge does so): VE bounds no part of the edge and is not added
++      if (addVE && VEbound && isOpenEdge
++          && FUN_hasPointBeyond(myVertices, VEori, BRep_Tool::Parameter(VE, myEdge)))
++      {
++        addVE = false;
++      }
+       // if VE not found in the list, add it
+       if (addVE)
+       {

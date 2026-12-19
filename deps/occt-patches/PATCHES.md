@@ -13,6 +13,7 @@ The patches in this directory fix OCCT defects that build123d's tests show (`tes
 | 0007 | `ProjLib_ComputeApprox.cxx` | TKGeomBase | build123d #1351 |
 | 0008 | `BRepOffset_Tool.cxx`, `BRepOffset_MakeOffset.cxx` | TKOffset | build123d #1351 |
 | 0009 | `BRepOffset_Tool.cxx` (`ExtentEdge`) | TKOffset | build123d #1469, #545 |
+| 0010 | `TopOpeBRepBuild_PaveSet.cxx` | TKBool | build123d #955 |
 
 ## build123d #1390: a fuse of two pipes that touch from inside loses a pipe
 
@@ -141,10 +142,25 @@ OCCT's thick solid itself has the right volume (5377.846), but five of the twelv
 
 **Generalization:** 46 hollows with the join by arc: the issue's loft offset by -2 to +2 with both ends, one end or none open, turned by 7 to 90 degrees; lofts of 3, 4, 5 and 8 sides, other corner radii, a straight, a twisted and a short loft; the slot loft with the top, both ends or the bottom open; the lofts of #1351; prisms converted to B-splines, whose walls are linearized too; boxes, a box with a hole, cylinders, a filleted box, a cylinder with a filleted rim, a hemisphere, a drafted extrusion, and outward offsets of a box and a cylinder. 22 went from invalid to valid, within 0.009 of the volume without the linearization (the slot loft, invalid both ways before, at 61.121 for -0.5 with the top open); the other 24 are unchanged, among them cases that run the patched branch: the loft with only its bottom open, whose range stays inside the curves, and the twisted loft, whose edges have no 3D curve there. One loft fails before and after: offset by -1 with a top corner radius of 1, its top corners reach radius 0.
 
+## build123d #955: two fillets that end over the same edge give an invalid shape
+
+A block with a pocket whose middle is filled again: the two interior edges at the foot of the filling, 42 apart, filleted together with radius 5, give an invalid solid; each edge alone is right. OCCT reports the fillet as done, without faulty contours; build123d refuses the invalid result. build123d's test is `test_two_interior_edges_together`.
+
+Both fillets end on the front face of the block, 1.867 below its top edge, where a slanted face begins. From a radius of 1.90 the end of each fillet runs over that top edge onto the slanted face, and the top edge runs exactly from one fillet to the other. The fillet extends an edge it runs over: one fillet extends the top edge to the parameter -1.10539, the other to 43.1054, both outside its range of 0 to 42. The top edge came out as [-1.10539, 42], the front face and the slanted face were left with open wires (`BRepCheck_NotClosed`), and the solid with 158170.819 instead of 158490.024, the input plus the two single fillets.
+
+### 0010: an edge vertex with a point beyond it bounds no part of the edge
+
+- **What it does:** to split an edge, TopOpeBRepBuild sorts the points the data structure has on it and adds the edge's own vertices as bounds; `MakeEdges` builds each piece from the points of an area and keeps the first FORWARD and the first REVERSED one. The patch does not add an edge vertex as a bound where a point of the same orientation lies beyond it: a FORWARD point before the first vertex, a REVERSED point after the last.
+- **What it fixes:** with points beyond both vertices the paves were [-1.10539 FORWARD] [0 FORWARD, vertex] [42 REVERSED, vertex] [43.1054 REVERSED], and the piece ended at the vertex at 42. With one fillet the point beyond the first vertex comes first and the piece was right, which is why each fillet alone works.
+- **When it kicks in:** only in `TopOpeBRepBuild_PaveSet::Prepare`, only for an edge with two vertices on a curve that is not periodic, and only for a vertex with a point of its orientation beyond it, outside the edge's parameters. Outside its own toolkit TopOpeBRepBuild is used only by the fillets and chamfers of ChFi3d (and by Draw); the booleans of BOPAlgo do not use it.
+- **Why it does not break other cases:** points inside the edge's range, and degenerated, closed and periodic edges, are handled as before. Where the patch leaves a vertex out, the edge runs past it to the point beyond, so the vertex bounds no piece of it; `MakeEdges` already left such a vertex out where the point beyond it came first.
+
+**Generalization:** the fillet of the issue at radii from 0.5 to 8: below 1.90 the same volumes as before; from 1.90 valid, each to 0.001 of the input plus the two single fillets (before, all invalid). The edges added in reverse order, the mirror image, other angles of the block, a narrower filling, a chamfer of 3 and all ten interior edges together: valid (before, invalid); a chamfer of 1.5 unchanged. A rib on a plate 8 thick, its front face vertical up to a height h and slanted above, two fillets at its foot: unpatched they fail above a radius of h - 8 (checked on both sides at h 12 and 10, above it at h 20 and 9); with the patch all are valid with the volume of the single fillets added; a rib with a vertical front (one face) is unchanged; a chamfer of 5 on the rib is fixed too. Fillets and chamfers of boxes, of a box with holes and of L and cross blocks give the same volumes as before.
+
 ## Regression
 
-With all nine patches (nanocct 8.0.2.3.dev0), test by test against the released nanocct 8.0.2.2 (unpatched OCCT 8.0.2):
+With all ten patches (nanocct 8.0.2.3.dev0), test by test against the released nanocct 8.0.2.2 (unpatched OCCT 8.0.2):
 
-- build123d's tests (its `main`, with the #1390, #1597, #1464, #1351, #1469 and #545 markers removed, #1351's openings corrected, and `TestFuseTangentPipes` added): 3490 passed, 7 xfailed; `TestFuseTangentPipes` passes all 128 cases. Unpatched: 3483 passed, 1 failed (`test_fuse_tangent_lofts`), 12 xfailed (among them `test_cut_of_round_faces_across_a_cone_seam`, `test_cut_through_edge_of_ruled_face`, `test_loft_of_offset_profile`, `test_loft_of_rounded_hexagons` and `test_loft_of_slots`), `TestFuseTangentPipes` not run. No other test changes its outcome.
+- build123d's tests (its `main`, with the #1390, #1597, #1464, #1351, #1469, #545 and #955 markers removed, #1351's openings corrected, and `TestFuseTangentPipes` added): 3491 passed, 6 xfailed; `TestFuseTangentPipes` passes all 128 cases. Unpatched: 3483 passed, 1 failed (`test_fuse_tangent_lofts`), 12 xfailed (among them `test_cut_of_round_faces_across_a_cone_seam`, `test_cut_through_edge_of_ruled_face`, `test_loft_of_offset_profile`, `test_loft_of_rounded_hexagons`, `test_loft_of_slots` and `test_two_interior_edges_together`), `TestFuseTangentPipes` not run. No other test changes its outcome.
 - OCCT's GTests as ported to nanocct (nanocct-tests, all 27 toolkit directories): 5896 passed, 10 skipped, the same tests as unpatched.
 - nanocct's own tests (`make test`): 1242 passed, 1 skipped; parallel 116 passed, 1 xfailed.
