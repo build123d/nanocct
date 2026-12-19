@@ -1,0 +1,48 @@
+nanocct's patch to OCCT 8.0.2, under OCCT's licence:
+SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+BRepOffset_Tool.cxx, ExtentEdge: with faces left open (MakeThickSolid, join by arc), ExtentFace brings each offset
+face next to an open face out to it; the side edges of such a face are extended in tangency up to the bounds of the
+surface, and ExtentFace then trims them at the open face. ExtentEdge extends the edge's pcurve on the face and makes
+a new edge with only that pcurve. Where the pcurve is a line, it returned a copy of the edge with all its
+representations: next to a line, an edge can have a 3D curve and a pcurve on the neighbouring face that end where
+the edge ended, and ExtentFace trimmed the edge past their ends (BRepCheck_InvalidRange).
+
+The case: the hollow of a loft of rounded hexagons, both ends open (build123d #1469): the walls are planar B-spline
+faces, made planes by the offset's linearization; the plane gives the edge between a wall and a corner a 3D curve
+and a pcurve on [0, 1]; on the corner's offset surface the edge is an iso line. The walls lean, so the offset faces
+meet the end planes at 0.015 and 1.015: five of the twelve side edges, those that the corner's face extended first,
+had the range [0.015003, 1.015001] on curves of [0, 1]. The thick solid was invalid (volume 5377.846); build123d's
+fix of it collapsed five walls and gave a volume of 11328.010. A loft of slots, its top open (build123d #545), has
+such edges without the linearization.
+
+The patch: for a pcurve that is not bounded, the new edge gets only this pcurve on the extended face, with the
+edge's range, as an extended pcurve does; the 3D curve and the other pcurves are made later for the trimmed edge, as
+they are for an edge that had none.
+
+Proof: the hollow of the issue's loft is valid, volume 5377.848 (5377.843 with the linearization turned off, which
+never reaches this branch), and outward by 2 valid with 6179.760; the slot loft is valid. 46 hollows: offsets of
+-2 to +2, one or both ends open, the profile turned by 7 to 90 degrees, 3 to 8 sides, other corner radii, straight,
+twisted and short lofts, the slot loft, lofts of rounded rectangles, B-spline converted prisms, boxes, cylinders, a
+filleted box, a torus rim, a hemisphere and outward offsets by arc: 22 went from invalid to valid, within 0.009 of
+the volume without linearization; the other 24 are unchanged.
+
+diff --git a/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_Tool.cxx b/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_Tool.cxx
+--- a/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_Tool.cxx
++++ b/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_Tool.cxx
+@@ -2148,6 +2148,15 @@
+   occ::handle<Geom_BoundedCurve> ExtC = occ::down_cast<Geom_BoundedCurve>(CC);
+   if (ExtC.IsNull())
+   {
++    // The pcurve is not bounded (a line): it reaches every parameter and needs no extension.
++    // The new edge has only this pcurve on EF, as an extended pcurve below: the copy of E would
++    // keep E's other representations, which can be bounded (a 3D curve, the pcurve on the face
++    // next to it) and would be trimmed past their ends.
++    BRep_Builder aBuilder;
++    aBuilder.MakeEdge(NE);
++    aBuilder.UpdateEdge(NE, C2d, EF, BRep_Tool::Tolerance(E));
++    aBuilder.Range(NE, f, l);
++    NE.Orientation(E.Orientation());
+     return;
+   }
+ 
