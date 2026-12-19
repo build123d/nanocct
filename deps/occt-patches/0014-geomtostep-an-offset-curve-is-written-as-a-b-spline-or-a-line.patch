@@ -1,0 +1,210 @@
+nanocct's patch to OCCT 8.0.2, under OCCT's licence:
+SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+GeomToStep_MakeCurve.cxx, TopoDSToStep_MakeStepFace.cxx: the STEP writer had no translation for an offset curve
+(Geom_OffsetCurve, Geom2d_OffsetCurve). GeomToStep_MakeCurve ended "not done", TopoDSToStep_MakeStepFace caught the
+failure and left the face out, and Transfer() still returned IFSelect_RetDone: every face with an edge curve, a
+pcurve or a swept curve that is an offset curve was missing from the file, with only a fail in the FinderProcess.
+
+The case: a planar face bounded by an ellipse, offset outwards by BRepOffsetAPI_MakeOffset and extruded (build123d
+#745 with offset_2d(as_bspline=False), the same defect as OCCT #1781): all 7 faces use offset curves, the file held
+no geometry and read back as an empty compound. BRepOffsetAPI_MakeOffset returns offset curves for ellipses and
+B-splines (lines and circles come back as lines and circles); a plate with a boss of such a profile lost 7 of its 12
+faces.
+
+The patch: an advanced face takes no offset curve as edge curve or swept curve (ISO 10303-514, advanced_face WR3
+and WR6), so the writer converts it. The offset of a line is the parallel line, exact; any other offset curve with
+a bounded range is approximated by a B-spline (GeomConvert_ApproxCurve, tolerance Precision::Confusion(), C2, at
+most 16 segments of degree 14). Both keep the parametrisation of the offset curve, which the pcurves on a swept
+surface follow. 3D curves are converted in GeomToStep_MakeCurve (edge curves, swept curves, wireframes), pcurves in
+TopoDSToStep_MakeStepFace before they are mapped to the units of the file, which maps no offset curve; a trimmed
+pcurve on an offset curve, approximated to 1e-4 by Geom2dConvert before, takes the same way. The offset of an
+unbounded curve other than a line stays "not done" as before.
+
+Proof: 23 shapes with offset curves (ellipse and B-spline profiles offset outwards and inwards, placed, mirrored,
+revolved, lofted, as a hole in and a boss on a plate, filleted, chamfered, a face, a wire, offsets of a full ellipse,
+of lines and of trimmed lines, trimmed offset curves and offset pcurves set on edges), each written in mm and in
+inch: before, 22 lost faces (13 of them every face) and the wire its 5 edges; with the patch all faces and edges are
+written, every shape reads back valid, every edge of the original lies within 4.05e-8 of the shape read back and the
+volumes agree to 3.8e-6. The files of 6 shapes without offset curves are unchanged but for the time stamp, and no
+edge of the 58 files is traversed twice in one direction. Ablation: without the 3D part 21 of the 23 shapes lose
+faces, without the 2D part 14 (the planar faces), without the line rule for 3D or 2D one each (an untrimmed line
+offset). The case's file, written with the patch, imports in OnShape, SolidWorks and FreeCAD; unpatched, OnShape and
+FreeCAD imported nothing from it.
+
+diff --git a/src/DataExchange/TKDESTEP/GeomToStep/GeomToStep_MakeCurve.cxx b/src/DataExchange/TKDESTEP/GeomToStep/GeomToStep_MakeCurve.cxx
+index 5e77a486..3e9ab84c 100644
+--- a/src/DataExchange/TKDESTEP/GeomToStep/GeomToStep_MakeCurve.cxx
++++ b/src/DataExchange/TKDESTEP/GeomToStep/GeomToStep_MakeCurve.cxx
+@@ -43,6 +43,57 @@
+ #include <StepGeom_Curve.hxx>
+ #include <StepGeom_Line.hxx>
+ #include <Geom2d_TrimmedCurve.hxx>
++#include <Geom_OffsetCurve.hxx>
++#include <GeomConvert_ApproxCurve.hxx>
++#include <gp.hxx>
++#include <gp_Lin.hxx>
++#include <gp_Vec.hxx>
++#include <Precision.hxx>
++
++namespace
++{
++//! An advanced face takes no offset curve as edge curve or swept curve (ISO 10303-514,
++//! advanced_face WR3, WR6). The offset of a line is the parallel line, any other offset curve
++//! is approximated by a B-spline; both keep the parametrisation of the offset curve, which the
++//! pcurves on a swept surface follow. Null if the curve has no bounded range to approximate.
++//! @param[in] theCurve an offset curve, or a trimmed curve whose basis is one
++occ::handle<Geom_Curve> offsetCurveForStep(const occ::handle<Geom_Curve>& theCurve)
++{
++  occ::handle<Geom_Curve> aCurve = theCurve;
++  if (aCurve->IsKind(STANDARD_TYPE(Geom_TrimmedCurve)))
++  {
++    aCurve = occ::down_cast<Geom_TrimmedCurve>(aCurve)->BasisCurve();
++  }
++  const occ::handle<Geom_OffsetCurve> anOffset = occ::down_cast<Geom_OffsetCurve>(aCurve);
++  occ::handle<Geom_Curve>             aBasis   = anOffset->BasisCurve();
++  while (aBasis->IsKind(STANDARD_TYPE(Geom_TrimmedCurve)))
++  {
++    aBasis = occ::down_cast<Geom_TrimmedCurve>(aBasis)->BasisCurve();
++  }
++  if (aBasis->IsKind(STANDARD_TYPE(Geom_Line)))
++  {
++    // P(u) = L(u) + Offset * (T ^ V) / |T ^ V| with the constant tangent T of the line
++    const gp_Lin aLin    = occ::down_cast<Geom_Line>(aBasis)->Lin();
++    const gp_Vec aNormal = gp_Vec(aLin.Direction()).Crossed(gp_Vec(anOffset->Direction()));
++    if (aNormal.Magnitude() > gp::Resolution())
++    {
++      const gp_Vec aShift = aNormal.Normalized() * anOffset->Offset();
++      return new Geom_Line(aLin.Location().Translated(aShift), aLin.Direction());
++    }
++  }
++  if (Precision::IsInfinite(theCurve->FirstParameter())
++      || Precision::IsInfinite(theCurve->LastParameter()))
++  {
++    return occ::handle<Geom_Curve>();
++  }
++  GeomConvert_ApproxCurve anApprox(theCurve, Precision::Confusion(), GeomAbs_C2, 16, 14);
++  if (!anApprox.HasResult())
++  {
++    return occ::handle<Geom_Curve>();
++  }
++  return anApprox.Curve();
++}
++} // namespace
+ 
+ //=============================================================================
+ // Creation d' une Curve de prostep a partir d' une Curve de Geom
+@@ -68,7 +119,16 @@ GeomToStep_MakeCurve::GeomToStep_MakeCurve(const occ::handle<Geom_Curve>& C,
+     occ::handle<Geom_TrimmedCurve> T = occ::down_cast<Geom_TrimmedCurve>(C);
+     occ::handle<Geom_Curve>        B = T->BasisCurve();
+     //    TANT PIS, on passe la courbe de base ...
+-    if (B->IsKind(STANDARD_TYPE(Geom_BSplineCurve)))
++    if (B->IsKind(STANDARD_TYPE(Geom_OffsetCurve)))
++    {
++      B = offsetCurveForStep(T);
++      if (B.IsNull())
++      {
++        done = false;
++        return;
++      }
++    }
++    else if (B->IsKind(STANDARD_TYPE(Geom_BSplineCurve)))
+     {
+       occ::handle<Geom_BSplineCurve> BS = occ::down_cast<Geom_BSplineCurve>(B->Copy());
+       BS->Segment(T->FirstParameter(), T->LastParameter());
+@@ -97,6 +157,17 @@ GeomToStep_MakeCurve::GeomToStep_MakeCurve(const occ::handle<Geom_Curve>& C,
+     GeomToStep_MakeBoundedCurve    MkBoundedC(L, theLocalFactors);
+     theCurve = MkBoundedC.Value();
+   }
++  else if (C->IsKind(STANDARD_TYPE(Geom_OffsetCurve)))
++  {
++    const occ::handle<Geom_Curve> aCurve = offsetCurveForStep(C);
++    if (aCurve.IsNull())
++    {
++      done = false;
++      return;
++    }
++    GeomToStep_MakeCurve MkCurve(aCurve, theLocalFactors);
++    theCurve = MkCurve.Value();
++  }
+   else
+   {
+     done = false;
+diff --git a/src/DataExchange/TKDESTEP/TopoDSToStep/TopoDSToStep_MakeStepFace.cxx b/src/DataExchange/TKDESTEP/TopoDSToStep/TopoDSToStep_MakeStepFace.cxx
+--- a/src/DataExchange/TKDESTEP/TopoDSToStep/TopoDSToStep_MakeStepFace.cxx
++++ b/src/DataExchange/TKDESTEP/TopoDSToStep/TopoDSToStep_MakeStepFace.cxx
+@@ -74,6 +74,57 @@
+ #include <TransferBRep.hxx>
+ #include <TransferBRep_ShapeMapper.hxx>
+ #include <GeomConvert_Units.hxx>
++#include <Geom2d_Line.hxx>
++#include <Geom2d_OffsetCurve.hxx>
++#include <Geom2dConvert_ApproxCurve.hxx>
++#include <gp_Lin2d.hxx>
++#include <gp_Vec2d.hxx>
++
++namespace
++{
++//! A pcurve that is an offset curve, or a trimmed curve whose basis is one, as
++//! GeomToStep_MakeCurve writes a 3D offset curve: the offset of a line is the parallel line, any
++//! other offset curve is approximated by a B-spline, both with the parametrisation of the offset
++//! curve. Done before the pcurve is mapped to the units of the file, which maps no offset curve.
++//! Null if the pcurve is no such curve, or has no bounded range to approximate.
++occ::handle<Geom2d_Curve> offsetPCurveForStep(const occ::handle<Geom2d_Curve>& theCurve)
++{
++  occ::handle<Geom2d_Curve> aCurve = theCurve;
++  if (aCurve->IsKind(STANDARD_TYPE(Geom2d_TrimmedCurve)))
++  {
++    aCurve = occ::down_cast<Geom2d_TrimmedCurve>(aCurve)->BasisCurve();
++  }
++  const occ::handle<Geom2d_OffsetCurve> anOffset = occ::down_cast<Geom2d_OffsetCurve>(aCurve);
++  if (anOffset.IsNull())
++  {
++    return occ::handle<Geom2d_Curve>();
++  }
++  occ::handle<Geom2d_Curve> aBasis = anOffset->BasisCurve();
++  while (aBasis->IsKind(STANDARD_TYPE(Geom2d_TrimmedCurve)))
++  {
++    aBasis = occ::down_cast<Geom2d_TrimmedCurve>(aBasis)->BasisCurve();
++  }
++  if (aBasis->IsKind(STANDARD_TYPE(Geom2d_Line)))
++  {
++    // P(u) = L(u) + Offset * (Ty, -Tx) with the constant tangent T of the line
++    const gp_Lin2d aLin = occ::down_cast<Geom2d_Line>(aBasis)->Lin2d();
++    const gp_Dir2d aDir = aLin.Direction();
++    const gp_Vec2d aShift(anOffset->Offset() * aDir.Y(), -anOffset->Offset() * aDir.X());
++    return new Geom2d_Line(aLin.Location().Translated(aShift), aDir);
++  }
++  if (Precision::IsInfinite(theCurve->FirstParameter())
++      || Precision::IsInfinite(theCurve->LastParameter()))
++  {
++    return occ::handle<Geom2d_Curve>();
++  }
++  Geom2dConvert_ApproxCurve anApprox(theCurve, Precision::Confusion(), GeomAbs_C2, 16, 14);
++  if (!anApprox.HasResult())
++  {
++    return occ::handle<Geom2d_Curve>();
++  }
++  return anApprox.Curve();
++}
++} // namespace
+ 
+ // Processing of non-manifold topology (ssv; 10.11.2010)
+ 
+@@ -383,9 +434,14 @@
+             }
+           }
+ 
+-          if ((C2d->IsKind(STANDARD_TYPE(Geom2d_TrimmedCurve)))
+-              || (C2d->IsKind(STANDARD_TYPE(Geom2d_BezierCurve))))
++          const occ::handle<Geom2d_Curve> anOffsetPCurve = offsetPCurveForStep(C2d);
++          if (!anOffsetPCurve.IsNull())
+           {
++            C2d = anOffsetPCurve;
++          }
++          else if ((C2d->IsKind(STANDARD_TYPE(Geom2d_TrimmedCurve)))
++                   || (C2d->IsKind(STANDARD_TYPE(Geom2d_BezierCurve))))
++          {
+             C2d = Geom2dConvert::CurveToBSplineCurve(C2d);
+           }
+ 
