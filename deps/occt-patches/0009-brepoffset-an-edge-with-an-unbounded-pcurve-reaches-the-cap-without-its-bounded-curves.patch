@@ -16,9 +16,10 @@ had the range [0.015003, 1.015001] on curves of [0, 1]. The thick solid was inva
 fix of it collapsed five walls and gave a volume of 11328.010. A loft of slots, its top open (build123d #545), has
 such edges without the linearization.
 
-The patch: for a pcurve that is not bounded, the new edge gets only this pcurve on the extended face, with the
-edge's range, as an extended pcurve does; the 3D curve and the other pcurves are made later for the trimmed edge, as
-they are for an edge that had none.
+The patch: for a pcurve that is not bounded, the new edge gets only this pcurve on the extended face, with the edge's
+range, as an extended pcurve does; the 3D curve and the other pcurves are made later for the trimmed edge, as they
+are for an edge that had none. A seam of the face keeps both its pcurves, taken on the face turned forward as
+ExtentFace takes them.
 
 Proof: the hollow of the issue's loft is valid, volume 5377.848 (5377.843 with the linearization turned off, which
 never reaches this branch), and outward by 2 valid with 6179.760; the slot loft is valid. 46 hollows: offsets of
@@ -27,20 +28,43 @@ twisted and short lofts, the slot loft, lofts of rounded rectangles, B-spline co
 filleted box, a torus rim, a hemisphere and outward offsets by arc: 22 went from invalid to valid, within 0.009 of
 the volume without linearization; the other 24 are unchanged.
 
+Seams: a seam of the face needs both its pcurves. With only one, OCCT's own test bugs/modalg_2/bug5805_2 (a ruled
+loft of two ellipses, hollowed by -0.5 with both ends open) becomes invalid with an area of 534.5. 90 hollows of
+lofts with a closed lateral face (ruled and smooth lofts of ellipses of 5 x 3, 8 x 2 and 3 x 2.9, an ellipse to a
+circle or to itself turned by 90 degrees, tilted ellipses, three ellipses, a B-spline profile, circular cylinders and
+cones; offsets of -1, -0.5 and +0.5, both ends or one end open): in 78 a seam reaches this branch; with the patch all
+90 are exactly as without it (validity, area and volume to 1e-4); with one pcurve only, the 62 of the 78 that are
+valid without the patch become invalid or fail and the other 16 change too; the 46 hollows above are unchanged by the
+seam handling.
+
 diff --git a/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_Tool.cxx b/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_Tool.cxx
 --- a/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_Tool.cxx
 +++ b/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_Tool.cxx
-@@ -2148,6 +2148,15 @@
+@@ -2148,6 +2148,29 @@
    occ::handle<Geom_BoundedCurve> ExtC = occ::down_cast<Geom_BoundedCurve>(CC);
    if (ExtC.IsNull())
    {
 +    // The pcurve is not bounded (a line): it reaches every parameter and needs no extension.
-+    // The new edge has only this pcurve on EF, as an extended pcurve below: the copy of E would
++    // The new edge has only its pcurves on EF, as an extended pcurve below: the copy of E would
 +    // keep E's other representations, which can be bounded (a 3D curve, the pcurve on the face
-+    // next to it) and would be trimmed past their ends.
++    // next to it) and would be trimmed past their ends. A seam of F keeps both its pcurves,
++    // taken on F turned forward as ExtentFace takes them.
 +    BRep_Builder aBuilder;
 +    aBuilder.MakeEdge(NE);
-+    aBuilder.UpdateEdge(NE, C2d, EF, BRep_Tool::Tolerance(E));
++    if (BRep_Tool::IsClosed(E, F))
++    {
++      const TopoDS_Edge         anEdgeF = TopoDS::Edge(E.Oriented(TopAbs_FORWARD));
++      const TopoDS_Face         aFaceF  = TopoDS::Face(F.Oriented(TopAbs_FORWARD));
++      double                    aFirst, aLast;
++      occ::handle<Geom2d_Curve> aC2dF = BRep_Tool::CurveOnSurface(anEdgeF, aFaceF, aFirst, aLast);
++      occ::handle<Geom2d_Curve> aC2dR =
++        BRep_Tool::CurveOnSurface(TopoDS::Edge(anEdgeF.Reversed()), aFaceF, aFirst, aLast);
++      aBuilder.UpdateEdge(NE, aC2dF, aC2dR, EF, BRep_Tool::Tolerance(E));
++    }
++    else
++    {
++      aBuilder.UpdateEdge(NE, C2d, EF, BRep_Tool::Tolerance(E));
++    }
 +    aBuilder.Range(NE, f, l);
 +    NE.Orientation(E.Orientation());
      return;
