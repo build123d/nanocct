@@ -12,19 +12,50 @@ The case: a box of 40 x 40 x 30, its four top edges chamfered by 3, hollowed wit
 join by intersection. Walls of 5.1 are built; walls of 5.2 and 6.5, with which the inward offset of a chamfer face
 vanishes, crashed.
 
-The patch: UpdateIntersectedEdges returns where there is no map: there is nothing to update in it.
+The patch: UpdateIntersectedEdges returns where there is no map, and keeps in mind that there were edges to look up.
+BuildSplitsOfTrimmedFaces then reports BRepOffset_UnknownError, which MakeOffsetShape checks after this step: what is
+built from these edges is not to be trusted. Without the error the algorithm went on and could lose the faces of the
+cavity, and returned the solid as it was, not hollowed and valid.
 
 Proof: the case with walls of 5.2 and 6.5, and with a chamfer of 3.7 and walls of 6.5, is now reported as "not done";
 walls of 5.1 give the same solid as before (volume 25203.813). Boxes with one to four top edges chamfered at random,
-random walls, bottom removed, join by intersection, 240 cases: the 21 that crashed are "not done" now, the other 219
-are identical (196 with the exact volume, 23 "not done" before and after). The patch replaces the crash by an error;
-it builds no solid that was not built before.
+random walls, bottom removed, join by intersection, 3000 cases against exact volumes: the 248 that reach the missing
+map (they crashed) are "not done" now. The other 2752 are as before: 2448 right, 302 "not done", 2 invalid. Without
+the error, 7 of the 248 came back not hollowed, and none was right. The patch replaces the crash by an error; it
+builds no solid that was not built before.
 
 diff --git a/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_MakeOffset_1.cxx b/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_MakeOffset_1.cxx
-index 7b2163f3..8f10df32 100644
+index 7b2163f3..4d234081 100644
 --- a/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_MakeOffset_1.cxx
 +++ b/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_MakeOffset_1.cxx
-@@ -1176,6 +1176,12 @@ void BRepOffset_BuildOffsetFaces::UpdateIntersectedEdges(
+@@ -536,6 +536,7 @@ public: //! @name Constructor
+         myEdgesOrigins(nullptr),
+         myFacesOrigins(nullptr),
+         myETrimEInf(nullptr),
++        myIsEdgeInfMissing(false),
+         myImage(&theImage)
+   {
+     myContext = new IntTools_Context();
+@@ -573,6 +574,10 @@ public: //! @name Setting data
+     myETrimEInf = &theETrimEInf;
+   }
+ 
++  //! Returns true if trimmed edges had to be connected to their infinite ones, but there
++  //! was no map to do it: the splits are not reliable then.
++  bool IsEdgeInfMissing() const { return myIsEdgeInfMissing; }
++
+ public: //! @name Public methods to build the splits
+   //! Build splits of already trimmed faces
+   void BuildSplitsOfTrimmedFaces(const Message_ProgressRange& theRange);
+@@ -990,6 +995,7 @@ private:
+   NCollection_DataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>* myEdgesOrigins; //!< Origins of the offset edges (binding between offset edge and original edge)
+   NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher>* myFacesOrigins;       //!< Origins of the offset faces (binding between offset face and original face)
+   NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher>* myETrimEInf;          //!< Binding between trimmed and infinite edge
++  bool myIsEdgeInfMissing; //!< Trimmed edges had to be connected to infinite ones without the map
+ 
+   // Intermediate data
+   NCollection_DataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher> myOEImages;        //!< Images of the offset edges 
+@@ -1176,6 +1182,14 @@ void BRepOffset_BuildOffsetFaces::UpdateIntersectedEdges(
    const NCollection_List<TopoDS_Shape>& theLA,
    BOPAlgo_Builder&                      theGF)
  {
@@ -32,8 +63,21 @@ index 7b2163f3..8f10df32 100644
 +  // only BuildSplitsOfExtendedFaces is given one
 +  if (!myETrimEInf)
 +  {
++    // without it the faces built from these edges are not to be trusted
++    myIsEdgeInfMissing = myIsEdgeInfMissing || !theLA.IsEmpty();
 +    return;
 +  }
    for (NCollection_List<TopoDS_Shape>::Iterator aItA(theLA); aItA.More(); aItA.Next())
    {
      const TopoDS_Shape& aS    = aItA.Value();
+@@ -9503,6 +9517,10 @@ void BRepOffset_MakeOffset::BuildSplitsOfTrimmedFaces(const NCollection_List<Top
+   aBFTool.SetFaces(theLF);
+   aBFTool.SetAsDesInfo(theAsDes);
+   aBFTool.BuildSplitsOfTrimmedFaces(theRange);
++  if (aBFTool.IsEdgeInfMissing())
++  {
++    myError = BRepOffset_UnknownError;
++  }
+ }
+ 
+ //=======================================================================
