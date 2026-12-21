@@ -4,9 +4,10 @@ the kind the patch is about, checked against exact volumes where there is a form
 The random numbers are seeded per case, so a failing case can be built again alone. They are not the sets PATCHES.md gives the numbers
 of, but made the same way; each file fails without its patch."""
 import math
+import random
 
-from nanocct import (BRep, BRepAdaptor, BRepAlgoAPI, BRepBuilderAPI, BRepCheck, BRepGProp, BRepPrimAPI, GProp, NCollection, TopAbs, TopExp,
-                     TopLoc, TopoDS, gp)
+from nanocct import (BRep, BRepAdaptor, BRepAlgoAPI, BRepBuilderAPI, BRepCheck, BRepGProp, BRepPrimAPI, GProp, NCollection, ShapeUpgrade,
+                     TopAbs, TopExp, TopLoc, TopoDS, gp)
 
 def faces(shape: TopoDS.TopoDS_Shape) -> list[TopoDS.TopoDS_Face]:
     return [TopoDS.Face(f) for f in TopExp.TopExp_Explorer(shape, TopAbs.TopAbs_FACE)]
@@ -30,6 +31,13 @@ def volume(shape: TopoDS.TopoDS_Shape) -> float:
     return abs(props.Mass())
 
 
+def precise_volume(shape: TopoDS.TopoDS_Shape) -> float:
+    """OCCT's adaptive integration, to 1e-9. Only for shapes of planes, cylinders, cones, spheres and tori: see volume()."""
+    props = GProp.GProp_GProps()
+    BRepGProp.BRepGProp.VolumeProperties_s(shape, props, 1e-9)
+    return abs(props.Mass())
+
+
 def height(shape: TopoDS.TopoDS_Shape) -> float:
     """z of the centre of the shape's surface."""
     props = GProp.GProp_GProps()
@@ -46,7 +54,8 @@ def is_valid(shape: TopoDS.TopoDS_Shape) -> bool:
 
 
 def edge_tolerance(shape: TopoDS.TopoDS_Shape) -> float:
-    return max(BRep.BRep_Tool.Tolerance_s(e) for e in edges(shape))
+    """0 for a shape without edges, such as a full torus after a merge."""
+    return max((BRep.BRep_Tool.Tolerance_s(e) for e in edges(shape)), default=0.0)
 
 
 def pcurve_deviation(shape: TopoDS.TopoDS_Shape) -> float:
@@ -80,6 +89,64 @@ def revolved(profile: list[tuple[float, float]], angle: float = 2 * math.pi) -> 
     if angle == 2 * math.pi:
         return BRepPrimAPI.BRepPrimAPI_MakeRevol(face, axis).Shape()
     return BRepPrimAPI.BRepPrimAPI_MakeRevol(face, axis, angle).Shape()
+
+
+def planar_face(*boundary: TopoDS.TopoDS_Edge) -> TopoDS.TopoDS_Face:
+    wire = BRepBuilderAPI.BRepBuilderAPI_MakeWire()
+    for edge in boundary:
+        wire.Add(edge)
+    return BRepBuilderAPI.BRepBuilderAPI_MakeFace(wire.Wire(), True).Face()
+
+
+def line(a: gp.gp_Pnt, b: gp.gp_Pnt) -> TopoDS.TopoDS_Edge:
+    return BRepBuilderAPI.BRepBuilderAPI_MakeEdge(a, b).Edge()
+
+
+def arc(axes: gp.gp_Ax2, radius: float, start: float, end: float) -> TopoDS.TopoDS_Edge:
+    return BRepBuilderAPI.BRepBuilderAPI_MakeEdge(gp.gp_Circ(axes, radius), start, end).Edge()
+
+
+def moved(shape: TopoDS.TopoDS_Shape, trsf: gp.gp_Trsf) -> TopoDS.TopoDS_Shape:
+    """A copy with the move made in its geometry."""
+    return BRepBuilderAPI.BRepBuilderAPI_Transform(shape, trsf, True).Shape()
+
+
+def random_rotation(rng: random.Random) -> gp.gp_Trsf:
+    return rotation((0, 0, 0), (rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-1, 1) + 1e-3), rng.uniform(0, 2 * math.pi))
+
+
+def unified(shape: TopoDS.TopoDS_Shape) -> TopoDS.TopoDS_Shape:
+    """Faces and edges on the same surface and curve merged, as build123d does after every boolean."""
+    unify = ShapeUpgrade.ShapeUpgrade_UnifySameDomain(shape, True, True, True)
+    unify.AllowInternalEdges(False)
+    unify.Build()
+    return unify.Shape()
+
+
+def merge_errors(shape: TopoDS.TopoDS_Shape, expected: float | None, merged_faces: int | None = None, keeps_input: bool = True) -> str:
+    """What is wrong with unified(shape), "" where nothing is: an exception, an invalid solid, another volume than expected (None: than
+    before), an edge off its face or a raised tolerance, another number of faces than merged_faces, or (keeps_input) a changed shape:
+    OCCT works on edges the result shares with it."""
+    before = precise_volume(shape), pcurve_deviation(shape), edge_tolerance(shape)
+    try:
+        merged = unified(shape)
+    except Exception as error:                                         # noqa: BLE001 - any OCCT exception is a failed case
+        return f"{type(error).__name__}: {error}"
+    wrong = []
+    if not is_valid(merged):
+        wrong.append("invalid")
+    right = before[0] if expected is None else expected
+    if abs(precise_volume(merged) - right) > 1e-6 * right:
+        wrong.append(f"volume {precise_volume(merged)} instead of {right}")
+    if pcurve_deviation(merged) > max(1e-4, 3 * before[1]):
+        wrong.append(f"an edge {pcurve_deviation(merged)} off its face")
+    if edge_tolerance(merged) > max(1e-3, 3 * before[2]):
+        wrong.append(f"edge tolerance {edge_tolerance(merged)}")
+    if merged_faces is not None and len(faces(merged)) != merged_faces:
+        wrong.append(f"{len(faces(merged))} faces instead of {merged_faces}")
+    if keeps_input and not (is_valid(shape) and abs(precise_volume(shape) - before[0]) <= 1e-6 * before[0]):
+        wrong.append(f"the input is changed: valid {is_valid(shape)}, volume {precise_volume(shape)} instead of {before[0]}")
+    return ", ".join(wrong)
 
 
 def clipped(profile: list[tuple[float, float]], a: float, b: float, c: float) -> list[tuple[float, float]]:
