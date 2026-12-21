@@ -1,4 +1,4 @@
-"""Shared by the tests of nanocct's OCCT patches 0001 to 0004 and 0022 to 0024: two pipes whose bases touch from inside.
+"""Shared by the tests of nanocct's OCCT patches 0001 to 0003 and 0022 to 0025: two pipes whose bases touch from inside.
 
 A small pipe starts inside the base of a large one, tangent to it, and both bend away. Their exact volumes, also of what they have in
 common, are computed without OCCT."""
@@ -7,29 +7,36 @@ import random
 
 import numpy as np
 
-from nanocct import BRepAlgoAPI, BRepBuilderAPI, BRepOffsetAPI, GeomAPI, NCollection, TopoDS, gp
+from nanocct import (BRep, BRepAlgoAPI, BRepBuilderAPI, BRepOffsetAPI, GCPnts, GeomAdaptor, GeomAPI, NCollection, TopAbs, TopExp, TopoDS,
+                     gp)
 from patch_shapes import is_valid, precise_volume, shape_list, unified
 
 TURNS = (0, 90, 180, 270)
 
 
 class Pipe:
-    """Round, from the point (x, 0, 0) upwards, then bending towards +x or -x (reach) by the end at the height `rise`."""
+    """Round, from the point (x, 0, 0) upwards, then bending towards +x or -x (reach) by the end at the height `rise`. The sections of a
+    lofted one are placed at equal lengths of its path, as build123d does, or at equal steps of the path's parameter."""
 
-    def __init__(self, x: float, radius: float, reach: float, rise: float) -> None:
+    def __init__(self, x: float, radius: float, reach: float, rise: float, by_length: bool = True) -> None:
         points = NCollection.NCollection_HArray1[gp.gp_Pnt](1, 2)
         points.SetValue(1, gp.gp_Pnt(x, 0, 0))
         points.SetValue(2, gp.gp_Pnt(x + reach, 0, rise))
         maker = GeomAPI.GeomAPI_Interpolate(points, False, 1e-7)
         maker.Load(gp.gp_Vec(0, 0, 1), gp.gp_Vec(math.copysign(1, reach), 0, 0), True)
         maker.Perform()
-        self.curve, self.radius = maker.Curve(), radius
+        self.curve, self.radius, self.by_length = maker.Curve(), radius, by_length
 
     def _circle(self, share: float, turn: float) -> TopoDS.TopoDS_Wire:
-        """Square to the path, its seam turned by `turn` degrees from +x."""
-        first, last = self.curve.FirstParameter(), self.curve.LastParameter()
+        """Square to the path after this share of it, its seam turned by `turn` degrees from +x."""
+        path = GeomAdaptor.GeomAdaptor_Curve(self.curve)
+        first, last = path.FirstParameter(), path.LastParameter()
+        parameter = first + share * (last - first)
+        if self.by_length and share > 0:
+            length = GCPnts.GCPnts_AbscissaPoint.Length_s(path, first, last)
+            parameter = GCPnts.GCPnts_AbscissaPoint(path, share * length, first).Parameter()
         point, tangent = gp.gp_Pnt(), gp.gp_Vec()
-        self.curve.D1(first + share * (last - first), point, tangent)
+        self.curve.D1(parameter, point, tangent)
         side = gp.gp_Dir(gp.gp_Vec(0, 1, 0).Crossed(tangent))          # +x at the base
         axes = gp.gp_Ax2(point, gp.gp_Dir(tangent), side).Rotated(gp.gp_Ax1(point, gp.gp_Dir(tangent)), math.radians(turn))
         return BRepBuilderAPI.BRepBuilderAPI_MakeWire(BRepBuilderAPI.BRepBuilderAPI_MakeEdge(gp.gp_Circ(axes, self.radius)).Edge()).Wire()
@@ -66,12 +73,12 @@ class Pipe:
         return sweep.Shape()
 
 
-def fuse(first: TopoDS.TopoDS_Shape, second: TopoDS.TopoDS_Shape, fuzzy: float) -> TopoDS.TopoDS_Shape:
-    """Non-destructive, as build123d calls it; its + on a Part has a fuzzy value."""
+def fuse(first: TopoDS.TopoDS_Shape, second: TopoDS.TopoDS_Shape, fuzzy: float, keeps_input: bool = False) -> TopoDS.TopoDS_Shape:
+    """As build123d calls it, which lets OCCT use the operands' own vertices; its + on a Part has a fuzzy value."""
     maker = BRepAlgoAPI.BRepAlgoAPI_Fuse()
     maker.SetArguments(shape_list(first))
     maker.SetTools(shape_list(second))
-    maker.SetNonDestructive(True)
+    maker.SetNonDestructive(keeps_input)
     if fuzzy > 0:
         maker.SetFuzzyValue(fuzzy)
     maker.Build()
@@ -101,22 +108,35 @@ def shared_volume(small: Pipe, large: Pipe, number: int = 241) -> float:
     return total
 
 
-def fuse_errors(small: Pipe, large: Pipe, expected: float, made: str, fuzzy: float, turns: list[tuple[float, float]]) -> list[tuple]:
-    """Fuses the pipes in both orders with their seams turned as in `turns`; returns (turns, order, valid, volume) of the wrong ones. The
-    volume is measured with OCCT's adaptive integration: its default one is up to 1 per cent off on these faces. Checked after merging,
-    as build123d does: OCCT's check refuses the bottom face before, where the small circle touches the large one from inside."""
+def vertex_tolerance(shape: TopoDS.TopoDS_Shape) -> float:
+    """0 for an empty result."""
+    vertices = TopExp.TopExp_Explorer(shape, TopAbs.TopAbs_VERTEX)
+    return max((BRep.BRep_Tool.Tolerance_s(TopoDS.Vertex(vertex)) for vertex in vertices), default=0.0)
+
+
+def fuse_errors(small: Pipe, large: Pipe, expected: float, made: str, fuzzy: float, turns: list[tuple[float, float]],
+                tolerance: float = math.inf, keeps_input: bool = False) -> list[tuple]:
+    """Fuses the pipes in both orders with their seams turned as in `turns`; returns (turns, order, valid, volume, vertex tolerance) of the
+    wrong ones and of those with a larger vertex tolerance. The volume is measured with OCCT's adaptive integration: its default one is up
+    to 1 per cent off on these faces; a loft itself is up to 0.03 per cent off the ideal pipe. Checked after merging, as build123d does:
+    OCCT's check refuses the bottom face before, where the small circle touches the large one from inside."""
     wrong = []
     for turn_small, turn_large in turns:
-        a, b = small.solid(made, turn_small), large.solid(made, turn_large)
-        for order, (first, second) in {"small + large": (a, b), "large + small": (b, a)}.items():
-            result = unified(fuse(first, second, fuzzy))
+        for order in ("small + large", "large + small"):
+            # new pipes for each fuse: it may raise the tolerances of its operands
+            first, second = small.solid(made, turn_small), large.solid(made, turn_large)
+            if order == "large + small":
+                first, second = second, first
+            result = fuse(first, second, fuzzy, keeps_input)
+            reached = vertex_tolerance(result)
+            result = unified(result)
             valid, measured = is_valid(result), precise_volume(result)
-            if not valid or abs(measured / expected - 1) > 2e-4:
-                wrong.append((turn_small, turn_large, order, valid, measured))
+            if not valid or abs(measured / expected - 1) > 5e-4 or reached > tolerance:
+                wrong.append((turn_small, turn_large, order, valid, measured, reached))
     return wrong
 
 
-def random_pipes_errors(number: int) -> list[tuple]:
+def random_pipes_errors(number: int, tolerance: float = math.inf) -> list[tuple]:
     """fuse_errors() of random pipes, made and turned at random; the same ones for the same number."""
     rng = random.Random(f"wide {number}")
     made = ("swept", "lofted")[number % 2]
@@ -127,4 +147,4 @@ def random_pipes_errors(number: int) -> list[tuple]:
     fuzzy = rng.choice((0.0, 1e-6))
     turns = [(0, 0), (0, 180), (rng.choice(TURNS), rng.choice(TURNS)), (rng.uniform(0, 360), rng.uniform(0, 360))]
     expected = small.volume() + large.volume() - shared_volume(small, large, 121)
-    return fuse_errors(small, large, expected, made, fuzzy, turns)
+    return fuse_errors(small, large, expected, made, fuzzy, turns, tolerance)

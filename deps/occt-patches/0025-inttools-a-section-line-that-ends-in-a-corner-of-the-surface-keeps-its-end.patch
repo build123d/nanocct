@@ -1,0 +1,87 @@
+nanocct's patch to OCCT 8.0.2, under OCCT's licence:
+SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+IntTools_WLineTool.cxx, DecompositionOfWLine: cuts a walked section line where it meets the seam of a surface, and
+computes the ends of the pieces. An end on one boundary of the surface is kept if it is right: if it lies on the side
+of the seam on which its neighbour lies, in the direction of the line. An end on two boundaries, a corner of the
+surface, was always computed anew, by extending the last step of the line straight to the seam. Where the line is
+bent this is another point: two swept pipes that touch in a point on the seam of one of them, and the curve began
+0.0005 above that point.
+
+The patch: a corner is kept under the same conditions. On the other side of the seam, or in another direction than
+the line (at a pole, for example, where any U is the same point), the end is computed as before.
+
+Proof: the fuse of these pipes lost a part, and is right in each of 8 cases of seams and order. Where 0024 closes the
+gap instead, the vertex there gets a tolerance of 0.0004 to 0.001; with this patch it is 0.00003 to 0.00007. See 0024
+for the other pipes and for what is unchanged.
+
+diff --git a/src/ModelingAlgorithms/TKBO/IntTools/IntTools_WLineTool.cxx b/src/ModelingAlgorithms/TKBO/IntTools/IntTools_WLineTool.cxx
+--- a/src/ModelingAlgorithms/TKBO/IntTools/IntTools_WLineTool.cxx
++++ b/src/ModelingAlgorithms/TKBO/IntTools/IntTools_WLineTool.cxx
+@@ -494,6 +494,48 @@
+   return false;
+ }
+ 
++//=======================================================================
++// function : IsRightCorner
++// purpose  : A line runs over <thePrevious> and <theNeighbour> to <theCorner>, a
++//           corner of the surface. Returns true if the corner lies less than a
++//           quarter of a period from the neighbour and in the direction of the line.
++//           (On the other side of a seam it is too far; at a pole its U may be any.)
++//=======================================================================
++
++static bool IsRightCorner(const IntSurf_PntOn2S&                  thePrevious,
++                          const IntSurf_PntOn2S&                  theNeighbour,
++                          const gp_Pnt2d&                         theCorner,
++                          const bool                              theOnFirst,
++                          const occ::handle<GeomAdaptor_Surface>& theSurface)
++{
++  double aU1, aV1, aU2, aV2;
++  if (theOnFirst)
++  {
++    thePrevious.ParametersOnS1(aU1, aV1);
++    theNeighbour.ParametersOnS1(aU2, aV2);
++  }
++  else
++  {
++    thePrevious.ParametersOnS2(aU1, aV1);
++    theNeighbour.ParametersOnS2(aU2, aV2);
++  }
++  if (theSurface->IsUPeriodic() && std::abs(theCorner.X() - aU2) > theSurface->UPeriod() / 4.)
++  {
++    return false;
++  }
++  if (theSurface->IsVPeriodic() && std::abs(theCorner.Y() - aV2) > theSurface->VPeriod() / 4.)
++  {
++    return false;
++  }
++  const gp_Vec2d aLine(gp_Pnt2d(aU1, aV1), gp_Pnt2d(aU2, aV2));
++  const gp_Vec2d aStep(gp_Pnt2d(aU2, aV2), theCorner);
++  if (aLine.SquareMagnitude() <= gp::Resolution() || aStep.SquareMagnitude() <= gp::Resolution())
++  {
++    return false;
++  }
++  return std::abs(aLine.Angle(aStep)) < M_PI / 4.;
++}
++
+ //=================================================================================================
+ 
+ bool IntTools_WLineTool::DecompositionOfWLine(
+@@ -781,9 +823,14 @@
+ 
+         if (nbboundaries == 2)
+         {
+-          // xf
+-          bComputeLineEnd = true;
+-          // xt
++          // The point is a corner of the surface. It is the right end if it lies on
++          // the side of the seam on which its neighbour lies and the line runs to it
++          // as it did before; otherwise it is computed anew.
++          bComputeLineEnd = !IsRightCorner(theWLine->Point((j == 0) ? iFirst + 1 : iLast - 1),
++                                           theWLine->Point((j == 0) ? iFirst : iLast),
++                                           gp_Pnt2d(U, V),
++                                           (surfit == 0),
++                                           aGASurface);
+         }
+         else if (nbboundaries == 1)
+         {

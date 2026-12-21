@@ -12,7 +12,10 @@ well, but over no more than a hundredth of the parameter range. A boundary the l
 before. As before, SeekPointOnBoundary computes the point on the boundary, and takes it only if it lies on both
 surfaces.
 
-Proof: see 0024.
+Proof: five pairs of random swept pipes, 8 cases of seams and order each. With 0024, which closes the gap as well,
+these fuses are right without this patch, but the vertex at the touching point gets a tolerance of 0.002 to 0.003 in
+one case of each pair; with this patch it is 0.00002 to 0.0001. See 0024 for the other pipes and for what is
+unchanged.
 
 diff --git a/src/ModelingAlgorithms/TKGeomAlgo/IntWalk/IntWalk_PWalking.cxx b/src/ModelingAlgorithms/TKGeomAlgo/IntWalk/IntWalk_PWalking.cxx
 index eef4634d..f5970df5 100644
