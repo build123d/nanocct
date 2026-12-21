@@ -6,8 +6,8 @@ of, but made the same way; each file fails without its patch."""
 import math
 import random
 
-from nanocct import (BRep, BRepAdaptor, BRepAlgoAPI, BRepBuilderAPI, BRepCheck, BRepGProp, BRepPrimAPI, GProp, NCollection, ShapeUpgrade,
-                     TopAbs, TopExp, TopLoc, TopoDS, gp)
+from nanocct import (BRep, BRepAdaptor, BRepAlgoAPI, BRepBuilderAPI, BRepCheck, BRepGProp, BRepOffset, BRepOffsetAPI, BRepPrimAPI, GeomAbs,
+                     GProp, NCollection, ShapeUpgrade, TopAbs, TopExp, TopLoc, TopoDS, gp)
 
 def faces(shape: TopoDS.TopoDS_Shape) -> list[TopoDS.TopoDS_Face]:
     return [TopoDS.Face(f) for f in TopExp.TopExp_Explorer(shape, TopAbs.TopAbs_FACE)]
@@ -104,6 +104,45 @@ def line(a: gp.gp_Pnt, b: gp.gp_Pnt) -> TopoDS.TopoDS_Edge:
 
 def arc(axes: gp.gp_Ax2, radius: float, start: float, end: float) -> TopoDS.TopoDS_Edge:
     return BRepBuilderAPI.BRepBuilderAPI_MakeEdge(gp.gp_Circ(axes, radius), start, end).Edge()
+
+
+def rounded_polygon(corners: list[tuple[float, float]], radius: float, z: float) -> TopoDS.TopoDS_Wire:
+    """A convex polygon, its corners given counter-clockwise, at the height z, every corner rounded by the radius."""
+    ends = []                                                          # per corner: where its arc begins and ends, and its centre
+    for k, (x, y) in enumerate(corners):
+        (x0, y0), (x1, y1) = corners[k - 1], corners[(k + 1) % len(corners)]
+        back, ahead = math.hypot(x0 - x, y0 - y), math.hypot(x1 - x, y1 - y)
+        u, v = ((x0 - x) / back, (y0 - y) / back), ((x1 - x) / ahead, (y1 - y) / ahead)
+        half = math.acos(u[0] * v[0] + u[1] * v[1]) / 2
+        reach, depth = radius / math.tan(half), radius / math.sin(half)
+        middle = math.hypot(u[0] + v[0], u[1] + v[1])
+        ends.append((gp.gp_Pnt(x + reach * u[0], y + reach * u[1], z), gp.gp_Pnt(x + reach * v[0], y + reach * v[1], z),
+                     gp.gp_Pnt(x + depth * (u[0] + v[0]) / middle, y + depth * (u[1] + v[1]) / middle, z)))
+    wire = BRepBuilderAPI.BRepBuilderAPI_MakeWire()
+    for k, (begin, end, centre) in enumerate(ends):
+        circle = gp.gp_Circ(gp.gp_Ax2(centre, gp.gp_Dir(0, 0, 1), gp.gp_Dir(gp.gp_Vec(centre, begin))), radius)
+        wire.Add(BRepBuilderAPI.BRepBuilderAPI_MakeEdge(circle, begin, end).Edge())
+        wire.Add(line(end, ends[(k + 1) % len(ends)][0]))
+    return wire.Wire()
+
+
+def lofted(*wires: TopoDS.TopoDS_Wire) -> TopoDS.TopoDS_Shape:
+    loft = BRepOffsetAPI.BRepOffsetAPI_ThruSections(True, True)
+    for wire in wires:
+        loft.AddWire(wire)
+    loft.Build()
+    return loft.Shape()
+
+
+def hollowed(solid: TopoDS.TopoDS_Shape, openings: list[TopoDS.TopoDS_Face], wall: float, linearize: bool = True) -> TopoDS.TopoDS_Shape | None:
+    """BRepOffsetAPI_MakeThickSolid, join by arc; linearize: OCCT may take flat surfaces for planes, as it does by default. None: not done."""
+    maker = BRepOffset.BRepOffset_MakeOffset()
+    maker.Initialize(solid, -wall, 1e-4, BRepOffset.BRepOffset_Skin, True, False, GeomAbs.GeomAbs_Arc, False, True)
+    maker.AllowLinearization(linearize)
+    for face in openings:
+        maker.AddFace(face)
+    maker.MakeThickSolid()
+    return maker.Shape() if maker.IsDone() else None
 
 
 def moved(shape: TopoDS.TopoDS_Shape, trsf: gp.gp_Trsf) -> TopoDS.TopoDS_Shape:
