@@ -1,0 +1,105 @@
+nanocct's patch to OCCT 8.0.2, under OCCT's licence:
+SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+BOPAlgo_PaveFiller_6.cxx, PutStickPavesOnCurve: gives the end of a section curve the vertex of the two faces next to
+it. It did so only where the faces are tangent, and only for a vertex that no other curve uses. Where two pipes
+touch, their sides may cross at an angle, and the loop in which they intersect begins and ends in the touching point.
+The curve ends where it is as close to the boundary as the tolerance asks for, 0.0002 to 0.0003 beside that point
+because it leaves it along the boundary. So new vertices were made beside the touching point, and the fuse lost a
+part.
+
+The patch: the end of a curve also gets a vertex of both faces that lies ahead of it, in the direction in which the
+curve runs there (within 30 degrees), whether or not the faces are tangent and another curve uses the vertex. The
+distance is limited as before (4.5e-4), and an end that has a vertex keeps it.
+
+Proof (0022 to 0024 together, on top of 0001 to 0021): fuses of two pipes whose bases touch from inside, swept and
+lofted, random radii, bends and heights, the seams at 0 and 180 degrees and at random, both orders, with and without
+a fuzzy value, against volumes computed without OCCT, 646 fuses: 72 lose a part with unpatched OCCT, 16 with 0001 to
+0021, none with these three; nearly all of them were valid. Of 534 more, one loses a part, with 0001 to 0021 as well,
+and is invalid. Without one of the three, on 276 of them: without 0022 5 lose a part, without 0023 3, without 0024 3.
+Lofted pipes of radius 10 and 20, seams at 0 and 180 degrees, lost 73.5 of 88537 mm3, because of 0022 (3) alone.
+Unchanged: the fuse, the cut and the common of 893 random pairs of cones, cylinders, spheres and tori as B-splines,
+half of them with bases that touch, a quarter with tangent spheres.
+
+diff --git a/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx b/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx
+--- a/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx
++++ b/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx
+@@ -2789,6 +2789,34 @@
+   }
+ }
+ 
++//=======================================================================
++// function : IsInContinuation
++// purpose  : Returns true if the point lies ahead of the end <theEnd> (0 or 1)
++//           of the curve, in the direction in which the curve runs there.
++//=======================================================================
++
++static bool IsInContinuation(const IntTools_Curve& theIC, const int theEnd, const gp_Pnt& thePnt)
++{
++  double aT[2];
++  gp_Pnt aP[2];
++  theIC.Bounds(aT[0], aT[1], aP[0], aP[1]);
++
++  gp_Pnt aPEnd;
++  gp_Vec aDir;
++  theIC.Curve()->D1(aT[theEnd], aPEnd, aDir);
++  if (theEnd == 0)
++  {
++    aDir.Reverse();
++  }
++
++  const gp_Vec aGap(aPEnd, thePnt);
++  if (aGap.Magnitude() <= gp::Resolution() || aDir.Magnitude() <= gp::Resolution())
++  {
++    return false;
++  }
++  return aGap.Angle(aDir) < M_PI / 6.;
++}
++
+ //=================================================================================================
+ 
+ void BOPAlgo_PaveFiller::PutStickPavesOnCurve(
+@@ -2810,11 +2838,12 @@
+     // both curve ends already have assigned vertices
+     return;
+   }
++  // vertices that no curve uses yet
+   NCollection_Map<int> aMV;
+   aMV.Assign(aMVStick);
+   RemoveUsedVertices(theVC, aMV);
+   //
+-  if (!aMV.Extent())
++  if (aMVStick.IsEmpty())
+   {
+     return;
+   }
+@@ -2840,7 +2869,7 @@
+     aDScPr = 5.e-9; // the creasing criteria
+     aIC.Bounds(aTC[0], aTC[1], aPC[0], aPC[1]);
+     //
+-    aItMI.Initialize(aMV);
++    aItMI.Initialize(aMVStick);
+     for (; aItMI.More(); aItMI.Next())
+     {
+       nV                      = aItMI.Value();
+@@ -2859,6 +2888,20 @@
+           continue;
+         }
+         //
++        // The vertex lies on both faces, and the curve runs towards it but ends
++        // before it: this is the end of the curve, even if another curve ends
++        // there as well (e.g. a loop through the point where the faces touch).
++        if (IsInContinuation(aIC, m, aPV))
++        {
++          PutPaveOnCurve(nV, sqrt(aD2), aNC, aMI, aMVTol, aDMVLV);
++          continue;
++        }
++        //
++        if (!aMV.Contains(nV))
++        {
++          continue;
++        }
++        //
+         for (n = 0; n < 2; ++n)
+         {
+           occ::handle<Geom_Surface>& aS = (!n) ? aS1 : aS2;

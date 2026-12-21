@@ -1,6 +1,6 @@
 # nanocct's patches to OCCT 8.0.2
 
-The patches in this directory fix OCCT defects found with build123d; most are shown by its tests (`tests/test_occt_defects.py` and `tests/test_direct_api/test_shape.py` in build123d), 0018 to 0021 by nanocct's (`tests/test_TKOffset.py`, `tests/test_TKShHealing.py`, `tests/test_AddOns.py`). `tests/occt_patches` holds a file per patch (one for 0007 and 0008, one for 0011 and 0012), from 0005 on, with random shapes of the kind the patch is about, checked against exact volumes where there is a formula; each fails without its patch. `deps/fetch-occt-src.sh` calls `deps/patch-occt.sh`, which applies every `*.patch` here to `deps/occt-src` in the order of their names and stamps the set's hash into the checkout's `.git`: a tree patched with another set stops the build. Each patch file starts with its own description; this page puts them side by side per defect. The patches are under OCCT's licence (LGPL-2.1-only WITH OCCT-exception-1.0).
+The patches in this directory fix OCCT defects found with build123d; most are shown by its tests (`tests/test_occt_defects.py` and `tests/test_direct_api/test_shape.py` in build123d), 0018 to 0021 by nanocct's (`tests/test_TKOffset.py`, `tests/test_TKShHealing.py`, `tests/test_AddOns.py`), 0022 to 0024 by `tests/occt_patches`. That directory holds a file per patch (one for 0001 to 0004, one for 0007 and 0008, one for 0011 and 0012), with random shapes of the kind the patch is about, checked against exact volumes where there is a formula; each fails without its patch. `deps/fetch-occt-src.sh` calls `deps/patch-occt.sh`, which applies every `*.patch` here to `deps/occt-src` in the order of their names and stamps the set's hash into the checkout's `.git`: a tree patched with another set stops the build. Each patch file starts with its own description; this page puts them side by side per defect. The patches are under OCCT's licence (LGPL-2.1-only WITH OCCT-exception-1.0).
 
 | Patch | Files | Toolkit | Defect |
 |---|---|---|---|
@@ -25,6 +25,9 @@ The patches in this directory fix OCCT defects found with build123d; most are sh
 | 0019 | `BRepOffset_MakeOffset.cxx` (`CheckInputData`), `BRepOffset_Offset.cxx` (`Init`) | TKOffset | offset of a located shape with a pole or a cone tip is refused |
 | 0020 | `ShapeUpgrade_UnifySameDomain.cxx` (`TransformPCurves`) | TKShHealing | nanocct #6: faces of one cone are merged with their edges off it |
 | 0021 | `BRepAlgo_Loop.cxx` (`Perform`) | TKBool | thick solid of a chamfered cylinder is right or wrong at random |
+| 0022 | `IntPatch_PrmPrmIntersection.cxx` (`Perform` with start points) | TKGeomAlgo | a fuse of touching pipes loses a part |
+| 0023 | `IntWalk_PWalking.cxx` (`PutToBoundary`) | TKGeomAlgo | a fuse of touching pipes loses a part |
+| 0024 | `BOPAlgo_PaveFiller_6.cxx` (`PutStickPavesOnCurve`) | TKBO | a fuse of touching pipes loses a part |
 
 ## build123d #1390: a fuse of two pipes that touch from inside loses a pipe
 
@@ -345,12 +348,53 @@ No body is right in some builds and wrong in others any more, and none that was 
 
 **Not touched:** the other 12 of the last row are those with walls so thick that no opening is left at the bottom; they are wrong before and now.
 
+## A fuse of two pipes that touch from inside loses a part, for some sizes and seams
+
+The pipes of build123d #1390 with other radii, bends and seams. The side faces of the two pipes intersect in a loop that begins and ends in the point where the bases touch. With 0001 to 0021, some of these loops were still not closed, and the fuse was the large pipe alone, the small pipe alone, empty, or lacked a part. The result was valid and without a warning in 15 of the 16 cases below.
+
+Random pipes, swept and lofted, radii 15 to 25 and 0.3 to 0.7 of it, with the seams at 0/0, at 0/180, at random right angles and at random angles, in both orders, with and without a fuzzy value; the volume is checked to 2e-4 against one computed without OCCT:
+
+| Patches | swept: lose a part | lofted: lose a part |
+|---|---|---|
+| none | 27 of 336 | 45 of 310 |
+| 0001 to 0021 | 12 of 336 | 4 of 310 |
+| 0001 to 0024 | 0 of 336 | 0 of 310 |
+
+534 more fuses, only run with all patches: one loses a part, see below. Each of the three is needed: on 276 of the fuses in the table, 5 lose a part without 0022, 3 without 0023 and 3 without 0024. The pipes of build123d #1390 in `tests/occt_patches` are now also right without 0004; its test no longer fails without it.
+
+**Unchanged:** the fuse, the cut and the common of 893 random pairs of cones, cylinders, spheres and tori as B-splines, half of them with bases that touch and a quarter with tangent spheres: the volumes add up in the same 892 pairs before and now, and all solids are valid.
+
+**Not touched:** one of the 1180 fuses still loses a part, as with 0001 to 0021: swept pipes with seams at 90 and 180 degrees, the small one as the argument. The result is invalid, and the other order is right. Three have the right volume but are invalid after merging. In two of them the pipes cross in a second loop of a few millimetres beside the touching point, and OCCT gives a vertex a tolerance of 1.9 or 15 mm; the third becomes invalid when its faces are merged. In 21 others only the bottom face is refused before merging: the small circle touches the large one from inside, and OCCT's check refuses such a face also when it is made without a boolean.
+
+### 0022: two section lines may end in the same point
+
+- **What it does:** three changes in `IntPatch_PrmPrmIntersection::Perform` with a list of start points, which walks along the intersection of two faces from the points where an edge of one meets the other. A new line is a duplicate of one found before only if the shorter one of the two also lies on the other one with its middle point. A start point on a seam is walked even if a line passes the same place on the other side of the seam. The second part of a line that lies on its first part is removed.
+- **What it fixes:** a line was a duplicate if only its end lay on another one. The last piece of a loop through the touching point always ends on the first one, so it was dropped, or the first piece was dropped for it. A start point was compared in 3D, where both sides of a seam are the same place. The walk goes one way and then the other way; from a point on a seam there is no other way, and it could go the same way twice, which gave the line's end a tolerance as large as the line.
+- **When it kicks in:** only for two faces without a simple formula for their intersection (B-spline surfaces, for example) of which one's edges meet the other, and only where lines meet in a point or a line starts on a seam.
+- **Why it does not break other cases:** a line that is found twice still lies on the first one with its middle point and is dropped as before. The search over the mesh in the same file already compares the middle.
+
+### 0023: a section line is led to a boundary one step away
+
+- **What it does:** `IntWalk_PWalking::PutToBoundary` leads the end of a walked line to the boundary of a face to which the line runs there over up to twice the last step of the walk, but over no more than a hundredth of the parameter range. Before, it did so over a thousandth of the smallest range and never over more than 0.001, which still holds where the last step is shorter and for a boundary the line does not run to.
+- **What it fixes:** the walk stops where its next step leaves the face. At the touching point of two swept pipes a line ended 0.0023 before the boundary; it got a vertex of its own there, and the loop stayed open.
+- **When it kicks in:** only for an end that runs to a boundary, closer than two steps and farther than before.
+- **Why it does not break other cases:** the point on the boundary is computed as before, and it is taken only if it lies on both faces and does not turn the line back.
+
+### 0024: a section curve ends in the vertex it runs to
+
+- **What it does:** `BOPAlgo_PaveFiller::PutStickPavesOnCurve` gives the end of a section curve a vertex of both faces next to it (closer than 4.5e-4). Before, it did so only where the faces are tangent, and only for a vertex no other curve uses. Now it also does so for a vertex that lies ahead of the curve, within 30 degrees of the direction in which the curve runs at its end.
+- **What it fixes:** the sides of two touching pipes may cross at an angle at the touching point, and both ends of the loop belong to it. The loop leaves the point along the base circles, so its ends are within the tolerance of the boundary already 0.0002 to 0.0003 beside the point. They got vertices of their own.
+- **When it kicks in:** only for an end of a curve that has no vertex yet, and only for a vertex that comes from an interference between the two faces' edges and vertices, so it lies on both faces.
+- **Why it does not break other cases:** the distance is the one OCCT uses for tangent faces, and a vertex beside the curve, or behind its end, is not taken.
+- **One count changes:** a tilted cylinder through the wall of a tube, OCCT's DRAW test `bugs modalg_7 bug24905`. The section of the two had three vertices 5e-6 apart where the curve passes the lowest line of the tube, joined by two edges of 5e-6 (y = -175.139305, -175.139309, -175.139314). Now it has one, at y = -175.139309, which is the exact place, 500 - 75 tan 77°. The solids have the same volume (to 1e-7) and stay valid. The test expects the old numbers, 8 vertices and 8 edges for 6 and 6.
+
 ## Regression
 
-With all twenty-one patches (nanocct 8.0.2.3.dev0), test by test against the released nanocct 8.0.2.2 (unpatched OCCT 8.0.2):
+With all twenty-four patches (nanocct 8.0.2.3.dev0), test by test against the released nanocct 8.0.2.2 (unpatched OCCT 8.0.2):
 
 - build123d's tests (its `main`, with the #1390, #1597, #1464, #1351, #1469, #545, #955, #1474, #693 and #745 markers removed, #1351's openings corrected, `test_sweep_multi` asserting 23.78 again, the #693 test checking the edge traversal instead of the bound senses, and `TestFuseTangentPipes` added; it unifies with `nanocct.ShapeUpgrade.ShapeUpgrade_UnifySameDomain`, not with `nanocct.AddOns.ShapeClean`): 3494 passed, 3 xfailed; `TestFuseTangentPipes` passes all 128 cases. Unpatched: 3483 passed, 1 failed (`test_fuse_tangent_lofts`), 12 xfailed (among them `test_cut_of_round_faces_across_a_cone_seam`, `test_cut_through_edge_of_ruled_face`, `test_loft_of_offset_profile`, `test_loft_of_rounded_hexagons`, `test_loft_of_slots`, `test_two_interior_edges_together`, `test_sweep_with_guide`, `test_offset_curves_survive_a_round_trip` and the earlier #693 test `test_face_bounds_are_written_forward`), `TestFuseTangentPipes` not run. No other test changes its outcome.
 - OCCT's GTests as ported to nanocct (nanocct-tests, all 27 toolkit directories): 5896 passed, 10 skipped, the same tests as unpatched.
-- nanocct's own tests (`make test`): 1286 passed, 1 skipped; parallel 116 passed, 1 xfailed.
+- nanocct's own tests (`make test`): 1385 passed, 1 skipped; parallel 116 passed, 1 xfailed.
 - OCCT's own tests, built as OCCT's CI builds them (with DRAW), unpatched OCCT 8.0.2 against patches 0001 to 0017: the DRAW test grid with the exclusions of OCCT's Linux CI, 20972 cases, failures retested twice as OCCT's CI does. Two cases change. `bugs heal bug33421` is an improvement: a cylinder fused with its mirror image across a plane perpendicular to its axis is now merged into one cylindrical face, with the counts of a cylinder made in one piece (3 faces, 3 wires, 3 edges, 2 vertices; valid, same volume), which solves the open problem CR33439 the test marks (wrong face, wire and edge counts). The test still expects 3 vertices, so DRAW reports it as failed. `pipe bugs bug24909_2` fails with "Buildsweep : Not Done" in the grid of both builds and passed only in the retest of the unpatched one; its sibling `bug24909_1` fails at random in both builds (50 runs each). OpenCascadeGTest: 7711 passed, 4 skipped, 1 disabled, the same tests in both.
 - The same tests with all twenty-one patches against 0001 to 0017: the whole DRAW grid, run with 0018 without its error, gives the same result in every case after the retests. The 2280 cases that call a command which reaches the offset code or `BRepAlgo_Loop` and whose data files are public were run with 0018 as it is: the same results, but for `offset compshape A3`, which OCCT marks as unstable (it passed in 10 of 20 runs with 0001 to 0017 and in 13 of 20 with 0001 to 0019), and three cases whose process ended before the first command and which pass when repeated. OpenCascadeGTest, all of it: the same tests pass.
+- The same tests with all twenty-four patches against 0001 to 0017: the 1876 cases of the DRAW grid that intersect curved faces (booleans, sections, face intersections, healing, features, pipes and lofts) and whose data files are public. One result changes, `bugs modalg_7 bug24905`, an improvement that the test reports as failed (see 0024). `pipe bugs bug24909_1` failed in one of two runs; it fails at random in every build. OpenCascadeGTest, all of it: the same tests pass.

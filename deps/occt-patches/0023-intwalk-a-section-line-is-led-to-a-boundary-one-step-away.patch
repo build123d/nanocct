@@ -1,0 +1,231 @@
+nanocct's patch to OCCT 8.0.2, under OCCT's licence:
+SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+IntWalk_PWalking.cxx, PutToBoundary: leads the ends of a walked section line to the boundary of the surface. It did
+so only over a thousandth of the smallest parameter range, and never over more than 0.001. The walk stops where its
+next step leaves the domain, and this can be farther away: at the point where two pipes touch, a line ended 0.0023
+before the boundary. The vertex made there was none of the vertices of the touching point, the loop stayed open, and
+the fuse lost the small pipe without a warning.
+
+The patch: an end is led to the boundary to which the line runs there over up to twice the last step of the walk as
+well, but over no more than a hundredth of the parameter range. A boundary the line does not run to is reached as
+before. As before, SeekPointOnBoundary computes the point on the boundary, and takes it only if it lies on both
+surfaces.
+
+Proof: see 0024.
+
+diff --git a/src/ModelingAlgorithms/TKGeomAlgo/IntWalk/IntWalk_PWalking.cxx b/src/ModelingAlgorithms/TKGeomAlgo/IntWalk/IntWalk_PWalking.cxx
+index eef4634d..f5970df5 100644
+--- a/src/ModelingAlgorithms/TKGeomAlgo/IntWalk/IntWalk_PWalking.cxx
++++ b/src/ModelingAlgorithms/TKGeomAlgo/IntWalk/IntWalk_PWalking.cxx
+@@ -2946,6 +2946,37 @@ bool IntWalk_PWalking::SeekPointOnBoundary(const occ::handle<Adaptor3d_Surface>&
+   return isOK;
+ }
+ 
++//=======================================================================
++// function : ReachOfEnd
++// purpose  : For each parameter (u1, v1, u2, v2) the distance over which the end
++//           <theEnd> of the line may be moved to the first and to the last
++//           value of the parameter. It is <theTol>; towards the side to which the
++//           line runs there it is twice the last step of the walking, whose next
++//           step would leave the domain, if this is more, but not more than a
++//           hundredth of the domain.
++//=======================================================================
++
++static void ReachOfEnd(const occ::handle<IntSurf_LineOn2S>& theLine,
++                       const int                            theEnd,
++                       const int                            theNext,
++                       const double                         theTol,
++                       const double (&theRange)[4],
++                       double (&theToFirst)[4],
++                       double (&theToLast)[4])
++{
++  double anEnd[4], aNext[4];
++  theLine->Value(theEnd).Parameters(anEnd[0], anEnd[1], anEnd[2], anEnd[3]);
++  theLine->Value(theNext).Parameters(aNext[0], aNext[1], aNext[2], aNext[3]);
++  for (int i = 0; i < 4; ++i)
++  {
++    const double aStep   = anEnd[i] - aNext[i];
++    const double aReach  = std::min(2.0 * std::abs(aStep), 0.01 * theRange[i]);
++    const bool   isLower = aStep < 0.0;
++    theToFirst[i]        = isLower ? std::max(theTol, aReach) : theTol;
++    theToLast[i]         = isLower ? theTol : std::max(theTol, aReach);
++  }
++}
++
+ //=================================================================================================
+ 
+ bool IntWalk_PWalking::PutToBoundary(const occ::handle<Adaptor3d_Surface>& theASurf1,
+@@ -2981,6 +3012,18 @@ bool IntWalk_PWalking::PutToBoundary(const occ::handle<Adaptor3d_Surface>& theAS
+   IsParallel(line, true, aTol, isU1parallel, isV1parallel);
+   IsParallel(line, false, aTol, isU2parallel, isV2parallel);
+ 
++  if (line->NbPoints() < 2)
++  {
++    return hasBeenAdded;
++  }
++
++  const double aRange[4] = {aU1bLast - aU1bFirst,
++                            aV1bLast - aV1bFirst,
++                            aU2bLast - aU2bFirst,
++                            aV2bLast - aV2bFirst};
++  double       aToFirst[4], aToLast[4];
++  ReachOfEnd(line, 1, 2, aTol, aRange, aToFirst, aToLast);
++
+   double u1, v1, u2, v2;
+   line->Value(1).Parameters(u1, v1, u2, v2);
+   double aDelta = 0.0;
+@@ -2988,7 +3031,7 @@ bool IntWalk_PWalking::PutToBoundary(const occ::handle<Adaptor3d_Surface>& theAS
+   if (!isV1parallel)
+   {
+     aDelta = u1 - aU1bFirst;
+-    if ((aTolMin < aDelta) && (aDelta < aTol))
++    if ((aTolMin < aDelta) && (aDelta < aToFirst[0]))
+     {
+       u1           = aU1bFirst;
+       isNeedAdding = true;
+@@ -2996,7 +3039,7 @@ bool IntWalk_PWalking::PutToBoundary(const occ::handle<Adaptor3d_Surface>& theAS
+     else
+     {
+       aDelta = aU1bLast - u1;
+-      if ((aTolMin < aDelta) && (aDelta < aTol))
++      if ((aTolMin < aDelta) && (aDelta < aToLast[0]))
+       {
+         u1           = aU1bLast;
+         isNeedAdding = true;
+@@ -3007,7 +3050,7 @@ bool IntWalk_PWalking::PutToBoundary(const occ::handle<Adaptor3d_Surface>& theAS
+   if (!isV2parallel)
+   {
+     aDelta = u2 - aU2bFirst;
+-    if ((aTolMin < aDelta) && (aDelta < aTol))
++    if ((aTolMin < aDelta) && (aDelta < aToFirst[2]))
+     {
+       u2           = aU2bFirst;
+       isNeedAdding = true;
+@@ -3015,7 +3058,7 @@ bool IntWalk_PWalking::PutToBoundary(const occ::handle<Adaptor3d_Surface>& theAS
+     else
+     {
+       aDelta = aU2bLast - u2;
+-      if ((aTolMin < aDelta) && (aDelta < aTol))
++      if ((aTolMin < aDelta) && (aDelta < aToLast[2]))
+       {
+         u2           = aU2bLast;
+         isNeedAdding = true;
+@@ -3026,7 +3069,7 @@ bool IntWalk_PWalking::PutToBoundary(const occ::handle<Adaptor3d_Surface>& theAS
+   if (!isU1parallel)
+   {
+     aDelta = v1 - aV1bFirst;
+-    if ((aTolMin < aDelta) && (aDelta < aTol))
++    if ((aTolMin < aDelta) && (aDelta < aToFirst[1]))
+     {
+       v1           = aV1bFirst;
+       isNeedAdding = true;
+@@ -3034,7 +3077,7 @@ bool IntWalk_PWalking::PutToBoundary(const occ::handle<Adaptor3d_Surface>& theAS
+     else
+     {
+       aDelta = aV1bLast - v1;
+-      if ((aTolMin < aDelta) && (aDelta < aTol))
++      if ((aTolMin < aDelta) && (aDelta < aToLast[1]))
+       {
+         v1           = aV1bLast;
+         isNeedAdding = true;
+@@ -3045,7 +3088,7 @@ bool IntWalk_PWalking::PutToBoundary(const occ::handle<Adaptor3d_Surface>& theAS
+   if (!isU2parallel)
+   {
+     aDelta = v2 - aV2bFirst;
+-    if ((aTolMin < aDelta) && (aDelta < aTol))
++    if ((aTolMin < aDelta) && (aDelta < aToFirst[3]))
+     {
+       v2           = aV2bFirst;
+       isNeedAdding = true;
+@@ -3053,7 +3096,7 @@ bool IntWalk_PWalking::PutToBoundary(const occ::handle<Adaptor3d_Surface>& theAS
+     else
+     {
+       aDelta = aV2bLast - v2;
+-      if ((aTolMin < aDelta) && (aDelta < aTol))
++      if ((aTolMin < aDelta) && (aDelta < aToLast[3]))
+       {
+         v2           = aV2bLast;
+         isNeedAdding = true;
+@@ -3068,12 +3111,17 @@ bool IntWalk_PWalking::PutToBoundary(const occ::handle<Adaptor3d_Surface>& theAS
+ 
+   const int aNbPnts = line->NbPoints();
+   isNeedAdding      = false;
++  if (aNbPnts < 2)
++  {
++    return hasBeenAdded;
++  }
++  ReachOfEnd(line, aNbPnts, aNbPnts - 1, aTol, aRange, aToFirst, aToLast);
+   line->Value(aNbPnts).Parameters(u1, v1, u2, v2);
+ 
+   if (!isV1parallel)
+   {
+     aDelta = u1 - aU1bFirst;
+-    if ((aTolMin < aDelta) && (aDelta < aTol))
++    if ((aTolMin < aDelta) && (aDelta < aToFirst[0]))
+     {
+       u1           = aU1bFirst;
+       isNeedAdding = true;
+@@ -3081,7 +3129,7 @@ bool IntWalk_PWalking::PutToBoundary(const occ::handle<Adaptor3d_Surface>& theAS
+     else
+     {
+       aDelta = aU1bLast - u1;
+-      if ((aTolMin < aDelta) && (aDelta < aTol))
++      if ((aTolMin < aDelta) && (aDelta < aToLast[0]))
+       {
+         u1           = aU1bLast;
+         isNeedAdding = true;
+@@ -3092,7 +3140,7 @@ bool IntWalk_PWalking::PutToBoundary(const occ::handle<Adaptor3d_Surface>& theAS
+   if (!isV2parallel)
+   {
+     aDelta = u2 - aU2bFirst;
+-    if ((aTolMin < aDelta) && (aDelta < aTol))
++    if ((aTolMin < aDelta) && (aDelta < aToFirst[2]))
+     {
+       u2           = aU2bFirst;
+       isNeedAdding = true;
+@@ -3100,7 +3148,7 @@ bool IntWalk_PWalking::PutToBoundary(const occ::handle<Adaptor3d_Surface>& theAS
+     else
+     {
+       aDelta = aU2bLast - u2;
+-      if ((aTolMin < aDelta) && (aDelta < aTol))
++      if ((aTolMin < aDelta) && (aDelta < aToLast[2]))
+       {
+         u2           = aU2bLast;
+         isNeedAdding = true;
+@@ -3111,7 +3159,7 @@ bool IntWalk_PWalking::PutToBoundary(const occ::handle<Adaptor3d_Surface>& theAS
+   if (!isU1parallel)
+   {
+     aDelta = v1 - aV1bFirst;
+-    if ((aTolMin < aDelta) && (aDelta < aTol))
++    if ((aTolMin < aDelta) && (aDelta < aToFirst[1]))
+     {
+       v1           = aV1bFirst;
+       isNeedAdding = true;
+@@ -3119,7 +3167,7 @@ bool IntWalk_PWalking::PutToBoundary(const occ::handle<Adaptor3d_Surface>& theAS
+     else
+     {
+       aDelta = aV1bLast - v1;
+-      if ((aTolMin < aDelta) && (aDelta < aTol))
++      if ((aTolMin < aDelta) && (aDelta < aToLast[1]))
+       {
+         v1           = aV1bLast;
+         isNeedAdding = true;
+@@ -3130,7 +3178,7 @@ bool IntWalk_PWalking::PutToBoundary(const occ::handle<Adaptor3d_Surface>& theAS
+   if (!isU2parallel)
+   {
+     aDelta = v2 - aV2bFirst;
+-    if ((aTolMin < aDelta) && (aDelta < aTol))
++    if ((aTolMin < aDelta) && (aDelta < aToFirst[3]))
+     {
+       v2           = aV2bFirst;
+       isNeedAdding = true;
+@@ -3138,7 +3186,7 @@ bool IntWalk_PWalking::PutToBoundary(const occ::handle<Adaptor3d_Surface>& theAS
+     else
+     {
+       aDelta = aV2bLast - v2;
+-      if ((aTolMin < aDelta) && (aDelta < aTol))
++      if ((aTolMin < aDelta) && (aDelta < aToLast[3]))
+       {
+         v2           = aV2bLast;
+         isNeedAdding = true;

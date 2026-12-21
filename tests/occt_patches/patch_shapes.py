@@ -32,7 +32,8 @@ def volume(shape: TopoDS.TopoDS_Shape) -> float:
 
 
 def precise_volume(shape: TopoDS.TopoDS_Shape) -> float:
-    """OCCT's adaptive integration, to 1e-9. Only for shapes of planes, cylinders, cones, spheres and tori: see volume()."""
+    """OCCT's adaptive integration, to 1e-9. Only for shapes of planes, cylinders, cones, spheres and tori, and for the pipes of
+    touching_pipes.py: see volume()."""
     props = GProp.GProp_GProps()
     BRepGProp.BRepGProp.VolumeProperties_s(shape, props, 1e-9)
     return abs(props.Mass())
