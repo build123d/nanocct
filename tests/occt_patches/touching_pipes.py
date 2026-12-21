@@ -73,9 +73,9 @@ class Pipe:
         return sweep.Shape()
 
 
-def fuse(first: TopoDS.TopoDS_Shape, second: TopoDS.TopoDS_Shape, fuzzy: float, keeps_input: bool = False) -> TopoDS.TopoDS_Shape:
+def boolean(maker: BRepAlgoAPI.BRepAlgoAPI_BooleanOperation, first: TopoDS.TopoDS_Shape, second: TopoDS.TopoDS_Shape, fuzzy: float,
+            keeps_input: bool = False) -> TopoDS.TopoDS_Shape:
     """As build123d calls it, which lets OCCT use the operands' own vertices; its + on a Part has a fuzzy value."""
-    maker = BRepAlgoAPI.BRepAlgoAPI_Fuse()
     maker.SetArguments(shape_list(first))
     maker.SetTools(shape_list(second))
     maker.SetNonDestructive(keeps_input)
@@ -127,7 +127,7 @@ def fuse_errors(small: Pipe, large: Pipe, expected: float, made: str, fuzzy: flo
             first, second = small.solid(made, turn_small), large.solid(made, turn_large)
             if order == "large + small":
                 first, second = second, first
-            result = fuse(first, second, fuzzy, keeps_input)
+            result = boolean(BRepAlgoAPI.BRepAlgoAPI_Fuse(), first, second, fuzzy, keeps_input)
             reached = vertex_tolerance(result)
             result = unified(result)
             valid, measured = is_valid(result), precise_volume(result)
@@ -136,8 +136,8 @@ def fuse_errors(small: Pipe, large: Pipe, expected: float, made: str, fuzzy: flo
     return wrong
 
 
-def random_pipes_errors(number: int, tolerance: float = math.inf) -> list[tuple]:
-    """fuse_errors() of random pipes, made and turned at random; the same ones for the same number."""
+def random_pipes(number: int) -> tuple[Pipe, Pipe, str, float, list[tuple[float, float]]]:
+    """(the small one, the large one, how they are made, fuzzy value, turns of their seams); the same ones for the same number."""
     rng = random.Random(f"wide {number}")
     made = ("swept", "lofted")[number % 2]
     outer = rng.uniform(15, 25)
@@ -146,5 +146,33 @@ def random_pipes_errors(number: int, tolerance: float = math.inf) -> list[tuple]
     large = Pipe(0, outer, rng.uniform(1.8, 2.5) * outer, rise)
     fuzzy = rng.choice((0.0, 1e-6))
     turns = [(0, 0), (0, 180), (rng.choice(TURNS), rng.choice(TURNS)), (rng.uniform(0, 360), rng.uniform(0, 360))]
+    return small, large, made, fuzzy, turns
+
+
+def random_pipes_errors(number: int, tolerance: float = math.inf) -> list[tuple]:
+    """fuse_errors() of random_pipes()."""
+    small, large, made, fuzzy, turns = random_pipes(number)
     expected = small.volume() + large.volume() - shared_volume(small, large, 121)
     return fuse_errors(small, large, expected, made, fuzzy, turns, tolerance)
+
+
+def cut_and_common_errors(number: int) -> list[tuple]:
+    """Cuts random_pipes() from each other and takes what they have in common; returns (turns, operation, volume, exact volume) of the wrong
+    ones. Only the volume is checked: in the large pipe minus the small one the bottom face is left with a circle that touches its rim from
+    inside, and OCCT's check refuses such a face."""
+    small, large, made, fuzzy, turns = random_pipes(number)
+    shared = shared_volume(small, large, 121)
+    both = small.volume() + large.volume()
+    wrong = []
+    for turn_small, turn_large in turns:
+        for name, maker, swapped, expected in (("common", BRepAlgoAPI.BRepAlgoAPI_Common, False, shared),
+                                               ("common, swapped", BRepAlgoAPI.BRepAlgoAPI_Common, True, shared),
+                                               ("small - large", BRepAlgoAPI.BRepAlgoAPI_Cut, False, small.volume() - shared),
+                                               ("large - small", BRepAlgoAPI.BRepAlgoAPI_Cut, True, large.volume() - shared)):
+            first, second = small.solid(made, turn_small), large.solid(made, turn_large)
+            if swapped:
+                first, second = second, first
+            measured = precise_volume(boolean(maker(), first, second, fuzzy))
+            if abs(measured - expected) > 5e-4 * both:
+                wrong.append((turn_small, turn_large, name, measured, expected))
+    return wrong

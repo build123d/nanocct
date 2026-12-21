@@ -3,7 +3,7 @@ SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 
 IntPatch_PrmPrmIntersection.cxx, Perform with a list of start points: finds the lines in which two surfaces without a
 simple formula intersect. It walks along the intersection from each start point (where an edge of one face meets the
-other face) and leaves out what it has already. Three of its rules are wrong at a point where several lines end:
+other face) and leaves out what it has already. Four of its rules are wrong at a point where several lines end:
 
 (1) A new line was a duplicate if its end point lies on a line found before. Where two pipes touch, the loop in which
 they intersect begins and ends in the touching point, so the last piece of the loop always ends on another one, and
@@ -11,24 +11,34 @@ it was dropped, or an earlier piece was dropped for it. (2) A start point was le
 even where that line passes on the other side of a seam; the line on this side was never walked. (3) The walk goes
 one way and then the other way. From a point on a seam there is no other way, and it could go the same way again: the
 line folded back on itself and ended where it began, and its end vertex got a tolerance that covered the whole line.
+(4) A start point was also left out if it lies beyond the end of a line, but closer to it than the last step of the
+line is long: a cylinder whose base touches that of a cone from inside, both as B-splines, its seam 0.066 beside the
+touching point, and the piece between the two was never walked.
 
 Then the loop on the pipe is not closed, the side of the pipe is not split, and the solid builder leaves its faces
 unused: a fuse without a warning that is the large pipe alone, or the small one, or empty.
 
 The patch: (1) a line is a duplicate only if the shorter one of the two also lies on the other one with its middle
 point (the search over the mesh, further down in the file, compares the middle as well); (2) a start point across a
-seam from the line is walked; (3) the second part of a line is removed if it lies on the first one.
+seam from the line is walked; (3) the second part of a line is removed if it lies on the first one; (4) a start point
+is left out only if it lies on the line within the deflection.
 
 Proof: see 0024.
 
 diff --git a/src/ModelingAlgorithms/TKGeomAlgo/IntPatch/IntPatch_PrmPrmIntersection.cxx b/src/ModelingAlgorithms/TKGeomAlgo/IntPatch/IntPatch_PrmPrmIntersection.cxx
-index 22606e88..314ca7a7 100644
+index 22606e88..f03c08bc 100644
 --- a/src/ModelingAlgorithms/TKGeomAlgo/IntPatch/IntPatch_PrmPrmIntersection.cxx
 +++ b/src/ModelingAlgorithms/TKGeomAlgo/IntPatch/IntPatch_PrmPrmIntersection.cxx
-@@ -62,6 +62,21 @@ static void AddWLine(NCollection_Sequence<occ::handle<IntPatch_Line>>& theLines,
+@@ -62,6 +62,27 @@ static void AddWLine(NCollection_Sequence<occ::handle<IntPatch_Line>>& theLines,
                       const occ::handle<IntPatch_WLine>&                theWLine,
                       const double                                      Deflection);
  
++static bool IsNearLine(const gp_Pnt&                        thePnt,
++                       const occ::handle<IntSurf_LineOn2S>& theLine,
++                       const int                            theFrom,
++                       const int                            theTo,
++                       const double                         theTol);
++
 +static bool IsRunningAlong(const occ::handle<IntSurf_LineOn2S>& theLine1,
 +                           const occ::handle<IntSurf_LineOn2S>& theLine2,
 +                           const double                         theDeflection);
@@ -47,18 +57,25 @@ index 22606e88..314ca7a7 100644
  static void SeveralWlinesProcessing(const occ::handle<Adaptor3d_Surface>& theSurf1,
                                      const occ::handle<Adaptor3d_Surface>& theSurf2,
                                      const NCollection_Sequence<occ::handle<IntPatch_Line>>& theSLin,
-@@ -2033,7 +2048,9 @@ void IntPatch_PrmPrmIntersection::Perform(const occ::handle<Adaptor3d_Surface>&
+@@ -2033,7 +2054,16 @@ void IntPatch_PrmPrmIntersection::Perform(const occ::handle<Adaptor3d_Surface>&
          const occ::handle<IntPatch_WLine>& testwline =
            *((occ::handle<IntPatch_WLine>*)&SLin.Value(l));
  
 -        if (IsPointOnLine(StartPOn2S, testwline, Deflection))
-+        // A point across a seam from the line starts another line.
++        // A point across a seam from the line starts another line, and so does a point
++        // beyond its end: IsPointOnLine takes it as well if it is closer to the end
++        // than the last step of the line is long.
 +        if (IsPointOnLine(StartPOn2S, testwline, Deflection)
++            && IsNearLine(StartPOn2S.Value(),
++                          testwline->Curve(),
++                          1,
++                          testwline->NbPnts(),
++                          Deflection)
 +            && !IsAcrossSeam(StartPOn2S, testwline, Surf1, Surf2, TolTangency))
          {
            dminiPointLigne = 0.0;
          }
-@@ -2054,6 +2071,8 @@ void IntPatch_PrmPrmIntersection::Perform(const occ::handle<Adaptor3d_Surface>&
+@@ -2054,6 +2084,8 @@ void IntPatch_PrmPrmIntersection::Perform(const occ::handle<Adaptor3d_Surface>&
          {
            if (PW.NbPoints() > 2)
            {
@@ -67,7 +84,7 @@ index 22606e88..314ca7a7 100644
              // Try to extend the intersection line to boundary, if it is possible.
              PW.PutToBoundary(Surf1, Surf2);
  
-@@ -2068,7 +2087,10 @@ void IntPatch_PrmPrmIntersection::Perform(const occ::handle<Adaptor3d_Surface>&
+@@ -2068,7 +2100,10 @@ void IntPatch_PrmPrmIntersection::Perform(const occ::handle<Adaptor3d_Surface>&
  
                // Check end point if it is on existing line.
                // Start point is checked before.
@@ -79,7 +96,7 @@ index 22606e88..314ca7a7 100644
                {
                  RejetLigne = true;
                  break;
-@@ -2077,7 +2099,8 @@ void IntPatch_PrmPrmIntersection::Perform(const occ::handle<Adaptor3d_Surface>&
+@@ -2077,7 +2112,8 @@ void IntPatch_PrmPrmIntersection::Perform(const occ::handle<Adaptor3d_Surface>&
                const IntSurf_PntOn2S& verPointDebut = verwline->Point(1);
                const IntSurf_PntOn2S& verPointFin   = verwline->Point(verwline->NbPnts());
                if ((Point3dDebut.Distance(verPointDebut.Value()) <= TolTangency)
@@ -89,7 +106,7 @@ index 22606e88..314ca7a7 100644
                {
                  RejetLigne = true;
                  break;
-@@ -4080,6 +4103,185 @@ bool IsPointOnLine(const IntSurf_PntOn2S&             thePOn2S,
+@@ -4080,6 +4116,185 @@ bool IsPointOnLine(const IntSurf_PntOn2S&             thePOn2S,
    return isOnLine;
  }
  
