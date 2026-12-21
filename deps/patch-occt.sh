@@ -1,8 +1,8 @@
 #!/bin/bash
 # Apply nanocct's own patches to the OCCT sources in deps/occt-src (branch patch-eval): every deps/occt-patches/*.patch,
-# in the order of their names, each fixing an OCCT defect that build123d's tests show (tests/test_occt_defects.py and
-# tests/test_direct_api/test_shape.py there); deps/occt-patches/PATCHES.md describes them. Called by
-# deps/fetch-occt-src.sh.
+# in the order of their names, each fixing an OCCT defect found with build123d (most are shown by its tests,
+# tests/test_occt_defects.py and tests/test_direct_api/test_shape.py there); deps/occt-patches/PATCHES.md describes them.
+# Called by deps/fetch-occt-src.sh.
 #
 # The patch set is stamped into the checkout's .git (the hash of the patches' contents): a tree patched with the same
 # set is left as it is, one patched with another set stops the script, so that an old tree cannot pass for the new

@@ -1,0 +1,39 @@
+nanocct's patch to OCCT 8.0.2, under OCCT's licence:
+SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+BRepOffset_MakeOffset_1.cxx, BRepOffset_BuildOffsetFaces::UpdateIntersectedEdges: with the join by intersection the
+offset faces are split in two passes. BuildSplitsOfExtendedFaces is given the map from the trimmed edges to their
+infinite originals (SetInfEdges, myETrimEInf); BuildSplitsOfTrimmedFaces is not, and myETrimEInf stays null. Both
+passes call IntersectTrimmedEdges, which ends in UpdateIntersectedEdges, and that looked every trimmed edge the fuse
+had changed up in the map without asking whether there is one: in the second pass the first such edge ended the
+process with a segmentation fault.
+
+The case: a box of 40 x 40 x 30, its four top edges chamfered by 3, hollowed with the bottom face removed and the
+join by intersection. Walls of 5.1 are built; walls of 5.2 and 6.5, with which the inward offset of a chamfer face
+vanishes, crashed.
+
+The patch: UpdateIntersectedEdges returns where there is no map: there is nothing to update in it.
+
+Proof: the case with walls of 5.2 and 6.5, and with a chamfer of 3.7 and walls of 6.5, is now reported as "not done";
+walls of 5.1 give the same solid as before (volume 25203.813). Boxes with one to four top edges chamfered at random,
+random walls, bottom removed, join by intersection, 240 cases: the 21 that crashed are "not done" now, the other 219
+are identical (196 with the exact volume, 23 "not done" before and after). The patch replaces the crash by an error;
+it builds no solid that was not built before.
+
+diff --git a/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_MakeOffset_1.cxx b/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_MakeOffset_1.cxx
+index 7b2163f3..8f10df32 100644
+--- a/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_MakeOffset_1.cxx
++++ b/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_MakeOffset_1.cxx
+@@ -1176,6 +1176,12 @@ void BRepOffset_BuildOffsetFaces::UpdateIntersectedEdges(
+   const NCollection_List<TopoDS_Shape>& theLA,
+   BOPAlgo_Builder&                      theGF)
+ {
++  // BuildSplitsOfTrimmedFaces runs without the map of infinite edges:
++  // only BuildSplitsOfExtendedFaces is given one
++  if (!myETrimEInf)
++  {
++    return;
++  }
+   for (NCollection_List<TopoDS_Shape>::Iterator aItA(theLA); aItA.More(); aItA.Next())
+   {
+     const TopoDS_Shape& aS    = aItA.Value();

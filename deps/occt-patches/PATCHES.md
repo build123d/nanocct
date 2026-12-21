@@ -1,6 +1,6 @@
 # nanocct's patches to OCCT 8.0.2
 
-The patches in this directory fix OCCT defects that build123d's tests show (`tests/test_occt_defects.py` and `tests/test_direct_api/test_shape.py` in build123d). `deps/fetch-occt-src.sh` calls `deps/patch-occt.sh`, which applies every `*.patch` here to `deps/occt-src` in the order of their names and stamps the set's hash into the checkout's `.git`: a tree patched with another set stops the build. Each patch file starts with its own description; this page puts them side by side per defect. The patches are under OCCT's licence (LGPL-2.1-only WITH OCCT-exception-1.0).
+The patches in this directory fix OCCT defects found with build123d; most are shown by its tests (`tests/test_occt_defects.py` and `tests/test_direct_api/test_shape.py` in build123d), 0018 and 0019 by nanocct's (`tests/test_TKOffset.py`). `deps/fetch-occt-src.sh` calls `deps/patch-occt.sh`, which applies every `*.patch` here to `deps/occt-src` in the order of their names and stamps the set's hash into the checkout's `.git`: a tree patched with another set stops the build. Each patch file starts with its own description; this page puts them side by side per defect. The patches are under OCCT's licence (LGPL-2.1-only WITH OCCT-exception-1.0).
 
 | Patch | Files | Toolkit | Defect |
 |---|---|---|---|
@@ -21,6 +21,8 @@ The patches in this directory fix OCCT defects that build123d's tests show (`tes
 | 0015 | `Geom2dConvert.cxx` (`ConcatC1`) | TKGeomBase | OCCT #1541 (build123d `test_box_minus_sphere_dimple`) |
 | 0016 | `ShapeUpgrade_UnifySameDomain.cxx` (`MergeSubSeq`, `UnionPCurves`, `SetFixWireModes`) | TKShHealing | build123d #1123, #1363 |
 | 0017 | `ShapeUpgrade_UnifySameDomain.cxx` (`TransformPCurves`, `ReconstructMissedSeam`) | TKShHealing | build123d #902 |
+| 0018 | `BRepOffset_MakeOffset_1.cxx` (`UpdateIntersectedEdges`) | TKOffset | thick solid of a chamfered box crashes |
+| 0019 | `BRepOffset_MakeOffset.cxx` (`CheckInputData`), `BRepOffset_Offset.cxx` (`Init`) | TKOffset | offset of a located shape with a pole or a cone tip is refused |
 
 ## build123d #1390: a fuse of two pipes that touch from inside loses a pipe
 
@@ -259,11 +261,42 @@ The face pass merges faces on the same surface and maps the pcurves of a face on
 
 **Generalization:** broken means invalid, an edge tolerance above 1e-3, or a volume more than 1e-6 (relative) off the boolean's. Pieces of rings of revolution (cylinder, cone, sphere and torus profiles, 20 to 180 degrees, turned at random) fused with their mirror image across a boundary meridian, 200 cases: 48 of 162 with one shared edge and 30 of 38 full revolutions broken before, none after; their volumes are twice the piece's. Two quarter sphere shells mirrored, in eight placements touching the mirror plane: all 8 broken before, none after; two placements clear of it: unchanged. The #902 model: valid, 207159.3645. Pieces with a rotated copy and full revolutions of 2 to 4 copies, 120 cases, and pieces mirrored across a plane perpendicular to the axis, 90 cases: none broken before or after. Of the results that were right before, 61 change their volume by at most 1.05e-8 and 19 are merged further (a full revolution of mirrored pieces into one face per surface), valid with the same volume. Ablation: without the signed angle 1 case stays broken, without the period 36, without the seam turned round 8 (the cylinder rings). The STEP files of patch 0013's three tubes extruded both ways change in one face: the merged hole's cylinder is now written on the upper half's surface (axis +Z) instead of the lower half's; vertices, edges and the senses of the face bound are the same.
 
+## A thick solid with the join by intersection crashes on a chamfered box
+
+A box of 40 x 40 x 30, its four top edges chamfered by 3, hollowed with `BRepOffsetAPI_MakeThickSolid`, the bottom face removed and the join by intersection: walls of 5.1 are built, walls of 5.2 and 6.5 end the process with a segmentation fault. It starts where the inward offset of a chamfer face vanishes. With the join by arc the walls of 6.5 are built. nanocct's test is `test_thick_solid_of_a_chamfered_box_does_not_crash`.
+
+### 0018: trimmed edges are not looked up in a map of infinite edges that is not there
+
+- **What it does:** `BRepOffset_BuildOffsetFaces::UpdateIntersectedEdges` returns where it has no map from the trimmed edges to their infinite originals (`myETrimEInf`).
+- **What it fixes:** with the join by intersection the offset faces are split in two passes. `BuildSplitsOfExtendedFaces` is given that map, `BuildSplitsOfTrimmedFaces` is not; both end up in `UpdateIntersectedEdges`, which looked every trimmed edge the fuse had changed up in the map, in the second pass through a null pointer.
+- **When it kicks in:** only where the map is missing, in `BuildSplitsOfTrimmedFaces`.
+- **Why it does not break other cases:** without the map every lookup was a null pointer access, so no result that was built before comes from there; with the map nothing changes. There is nothing to update in a map that is not there.
+
+The crash becomes an error: the shapes that crashed are now reported as "not done". The patch builds no solid that was not built before.
+
+**Generalization:** the box with walls of 5.2 and 6.5, and with a chamfer of 3.7 and walls of 6.5: "not done" instead of the crash; walls of 5.1: the same solid as before (volume 25203.813). Boxes with one to four top edges chamfered at random, random walls, bottom removed, join by intersection, 240 cases: the 21 that crashed are "not done", the other 219 are identical (196 with the exact volume, 23 "not done" before and after).
+
+## An offset of a located shape with a pole or a cone tip is refused
+
+A sphere, a cone with a tip, or a box with all its edges rounded, moved by a `TopLoc_Location` and offset or hollowed: refused with `BRepOffset_BadNormalsOnGeometry`. The same shape not moved, or with the move made in its geometry (`BRepBuilderAPI_Transform` with a copy), is built. nanocct's test is `test_offset_of_a_located_shape_with_poles`.
+
+### 0019: poles and cone tips of a located shape are taken where it lies
+
+- **What it does:** `BRepOffset_MakeOffset::CheckInputData` brings the points of the degenerated edges to the place of the surface, by the inverse of the face's location. `BRepOffset_Offset::Init` moves the tips of the offset surface (`MinApex`, `MaxApex`) by the location, as it does the other vertices.
+- **What it fixes:** a face's surface is taken without the face's location, a vertex's point with it. `CheckInputData` refuses a face whose surface has no normal somewhere, except at the points of its degenerated edges; it compared the two in different places, so a pole was not recognised. Behind that check `Init` had the same mistake: the tip of the offset cone stayed where it is without the location.
+- **When it kicks in:** the first part for a face with a degenerated edge and a location, the second for an offset surface with a tip on a face with a location, unless `Init` has already moved the surface itself (B-spline, extrusion, revolution and offset surfaces).
+- **Why it does not break other cases:** without a location nothing changes. With one, a face with a degenerated edge at a point without a normal was refused before.
+
+**Generalization:** a cone (radius 20, height 30) moved by (100, 0, 0), join by intersection, offset by -3 and by 2: volumes 4684.950 and 21008.703, those of the exact offset cones and of the cone not moved. Spheres, hemispheres, cones with one and two tips and without, domes of revolution and boxes with rounded edges, closed and open, offset by -3 to 3, both joins, placed at random by a rotation and a translation, 200 cases, each against the same move made in the geometry: 175 refused before; now 199 give the same result, also where two locations are nested. The one that differs is unbounded either way (volume above 1e102). The same shapes not placed by a location give the same results as before. Ablation: with the first part alone 140 give the same result, 46 are valid with a wrong volume and 14 invalid, all of them cones with a tip.
+
+**Not touched:** with the join by arc a cone's tip can end in an exception (16 of the 200) or an unbounded solid (15) wherever the move is made; this does not depend on the location.
+
 ## Regression
 
-With all seventeen patches (nanocct 8.0.2.3.dev0), test by test against the released nanocct 8.0.2.2 (unpatched OCCT 8.0.2):
+With all nineteen patches (nanocct 8.0.2.3.dev0), test by test against the released nanocct 8.0.2.2 (unpatched OCCT 8.0.2):
 
 - build123d's tests (its `main`, with the #1390, #1597, #1464, #1351, #1469, #545, #955, #1474, #693 and #745 markers removed, #1351's openings corrected, `test_sweep_multi` asserting 23.78 again, the #693 test checking the edge traversal instead of the bound senses, and `TestFuseTangentPipes` added; it unifies with `nanocct.ShapeUpgrade.ShapeUpgrade_UnifySameDomain`, not with `nanocct.AddOns.ShapeClean`): 3494 passed, 3 xfailed; `TestFuseTangentPipes` passes all 128 cases. Unpatched: 3483 passed, 1 failed (`test_fuse_tangent_lofts`), 12 xfailed (among them `test_cut_of_round_faces_across_a_cone_seam`, `test_cut_through_edge_of_ruled_face`, `test_loft_of_offset_profile`, `test_loft_of_rounded_hexagons`, `test_loft_of_slots`, `test_two_interior_edges_together`, `test_sweep_with_guide`, `test_offset_curves_survive_a_round_trip` and the earlier #693 test `test_face_bounds_are_written_forward`), `TestFuseTangentPipes` not run. No other test changes its outcome.
 - OCCT's GTests as ported to nanocct (nanocct-tests, all 27 toolkit directories): 5896 passed, 10 skipped, the same tests as unpatched.
-- nanocct's own tests (`make test`): 1240 passed, 1 skipped; parallel 116 passed, 1 xfailed.
-- OCCT's own tests, built as OCCT's CI builds them (with DRAW), unpatched OCCT 8.0.2 against all seventeen patches: the DRAW test grid with the exclusions of OCCT's Linux CI, 20972 cases, failures retested twice as OCCT's CI does. Two cases change. `bugs heal bug33421` is an improvement: a cylinder fused with its mirror image across a plane perpendicular to its axis is now merged into one cylindrical face, with the counts of a cylinder made in one piece (3 faces, 3 wires, 3 edges, 2 vertices; valid, same volume), which solves the open problem CR33439 the test marks (wrong face, wire and edge counts). The test still expects 3 vertices, so DRAW reports it as failed. `pipe bugs bug24909_2` fails with "Buildsweep : Not Done" in the grid of both builds and passed only in the retest of the unpatched one; its sibling `bug24909_1` fails at random in both builds (50 runs each). OpenCascadeGTest: 7711 passed, 4 skipped, 1 disabled, the same tests in both.
+- nanocct's own tests (`make test`): 1248 passed, 1 skipped; parallel 116 passed, 1 xfailed.
+- OCCT's own tests, built as OCCT's CI builds them (with DRAW), unpatched OCCT 8.0.2 against patches 0001 to 0017: the DRAW test grid with the exclusions of OCCT's Linux CI, 20972 cases, failures retested twice as OCCT's CI does. Two cases change. `bugs heal bug33421` is an improvement: a cylinder fused with its mirror image across a plane perpendicular to its axis is now merged into one cylindrical face, with the counts of a cylinder made in one piece (3 faces, 3 wires, 3 edges, 2 vertices; valid, same volume), which solves the open problem CR33439 the test marks (wrong face, wire and edge counts). The test still expects 3 vertices, so DRAW reports it as failed. `pipe bugs bug24909_2` fails with "Buildsweep : Not Done" in the grid of both builds and passed only in the retest of the unpatched one; its sibling `bug24909_1` fails at random in both builds (50 runs each). OpenCascadeGTest: 7711 passed, 4 skipped, 1 disabled, the same tests in both.
+- The same tests with all nineteen patches against 0001 to 0017: 0018 and 0019 change only functions that DRAW reaches through its offset, thick solid and rolling ball commands, so the cases that call one of these and whose data files are public were run, 2014 cases (the grid `offset`, `bugs modalg_*` and two others). One differs, `offset compshape A3`, which OCCT marks as unstable: it passed in 10 of 20 runs with seventeen patches and in 13 of 20 with nineteen. OpenCascadeGTest, all of it: the same tests pass.

@@ -1,0 +1,78 @@
+nanocct's patch to OCCT 8.0.2, under OCCT's licence:
+SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+BRepOffset_MakeOffset.cxx, CheckInputData, and BRepOffset_Offset.cxx, Init: a face's surface is taken without the
+face's location L (BRep_Tool::Surface(F, L)), a vertex's point with it (BRep_Tool::Pnt). Two places mixed the two up
+for a shape placed by a location:
+- CheckInputData refuses a face whose surface has no normal somewhere, except at the points of its degenerated edges.
+  It compared the points on the surface, without L, with the points of the degenerated edges, with L: a pole was not
+  recognised, and the offset was refused with BRepOffset_BadNormalsOnGeometry.
+- BRepOffset_Offset::Init puts the vertices of the offset face where the shape lies, but not the tip of a cone
+  (MinApex, MaxApex), which stayed where it is without L. This showed only once the first was corrected.
+
+The case: a sphere, a cone with a tip, or a box with all its edges rounded, moved by a TopLoc_Location and offset or
+hollowed: refused; the same shape not moved, or with the move made in its geometry, is built.
+
+The patch: 1. CheckInputData brings the points of the degenerated edges to the place of the surface, by the inverse
+of L. 2. Init moves the two tips by L, as it does the other vertices, unless the surface itself was already moved.
+
+Proof: a cone (radius 20, height 30) moved by (100, 0, 0), join by intersection, offset by -3 and by 2: volumes
+4684.950 and 21008.703, those of the exact offset cones and of the cone not moved. Spheres, hemispheres, cones with
+one and two tips and without, domes of revolution and boxes with rounded edges, closed and open, offset by -3 to 3,
+both joins, placed at random by a rotation and a translation, 200 cases, each against the same move made in the
+geometry: 175 refused before; now 199 give the same result, also where two locations are nested. The one that
+differs is unbounded either way (volume above 1e102). Shapes that are not placed by a location give the same results
+as before. Not touched: with the join by arc a cone's tip can end in an exception (16 of the 200) or an unbounded
+solid (15) wherever the move is made. Ablation: with the first part alone 140 give the same result, 46 are valid with
+a wrong volume and 14 invalid, all of them cones with a tip.
+
+diff --git a/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_MakeOffset.cxx b/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_MakeOffset.cxx
+--- a/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_MakeOffset.cxx
++++ b/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_MakeOffset.cxx
+@@ -77,6 +77,7 @@
+ #include <GeomLib_IsPlanarSurface.hxx>
+ #include <gp_Cone.hxx>
+ #include <gp_Pnt.hxx>
++#include <gp_Trsf.hxx>
+ #include <GProp_GProps.hxx>
+ #include <IntTools_FClass2d.hxx>
+ #include <Precision.hxx>
+@@ -4557,6 +4558,10 @@
+     }
+ 
+     // Get degenerated points, to avoid check them.
++    // The surface is taken without its location L and the points are checked on it there, so the
++    // degenerated points, which BRep_Tool::Pnt gives where the shape is placed, are brought to the
++    // place of the surface.
++    const gp_Trsf                    aToSurface = L.Transformation().Inverted();
+     NCollection_DynamicArray<gp_Pnt> aBad3dPnts;
+     TopExp_Explorer                  anExpFE(aF, TopAbs_EDGE);
+     for (; anExpFE.More(); anExpFE.Next())
+@@ -4564,7 +4569,7 @@
+       const TopoDS_Edge& aE = TopoDS::Edge(anExpFE.Current());
+       if (BRep_Tool::Degenerated(aE))
+       {
+-        aBad3dPnts.Append(BRep_Tool::Pnt((TopExp::FirstVertex(aE))));
++        aBad3dPnts.Append(BRep_Tool::Pnt(TopExp::FirstVertex(aE)).Transformed(aToSurface));
+       }
+     }
+ 
+diff --git a/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_Offset.cxx b/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_Offset.cxx
+index 00752832..8bc5ec45 100644
+--- a/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_Offset.cxx
++++ b/src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_Offset.cxx
+@@ -806,6 +806,14 @@ void BRepOffset_Offset::Init(
+     } // end of if (!DegEdges.IsEmpty())
+   } // end of processing offsets of faces with possible degenerated edges
+ 
++  // The singular points were taken on the surface without its location L: place them, as the other
++  // vertices are placed below.
++  if (HasSingularity && !IsTransformed && !L.IsIdentity())
++  {
++    MinApex.Transform(L.Transformation());
++    MaxApex.Transform(L.Transformation());
++  }
++
+   // find the PCurves of the edges of <Faces>
+ 
+   BRep_Builder myBuilder;

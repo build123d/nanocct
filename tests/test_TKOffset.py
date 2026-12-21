@@ -3,12 +3,15 @@ angles). BRepOffsetAPI_ThruSections holds a NCollection_Handle<BRepFill_Generato
 R-INCOMPLETE now exempts it like handle/unique_ptr."""
 import importlib
 import math
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from generator.report import read_report
-from nanocct import BRepBuilderAPI, BRepCheck, BRepGProp, BRepOffset, BRepOffsetAPI, BRepPrimAPI, Draft, GProp, GeomAbs, NCollection, TopAbs, TopExp, TopoDS, gp
+from nanocct import (BRepBuilderAPI, BRepCheck, BRepGProp, BRepOffset, BRepOffsetAPI, BRepPrimAPI, Draft, GProp, GeomAbs, NCollection, TopAbs, TopExp,
+                     TopLoc, TopoDS, gp)
 
 PACKAGES = ["BRepOffsetAPI", "Draft", "BRepOffset", "BiTgte"]
 REPORT = Path(__file__).parents[1] / "src" / "cpp" / "TKOffset" / "report.txt"
@@ -72,3 +75,74 @@ def test_optional_pointer_parameters_are_dropped():
     from nanocct import BRepFill
     assert BRepFill.BRepFill_AdvancedEvolved().IsDone() is False
     assert "IsDone(self) -> bool" in BRepFill.BRepFill_AdvancedEvolved.IsDone.__doc__
+
+
+# nanocct's OCCT patch 0018 (deps/occt-patches/PATCHES.md): hollows the box in argv: chamfer, wall
+CHAMFERED_BOX = """
+import sys
+from nanocct import BRepFilletAPI, BRepGProp, BRepOffset, BRepOffsetAPI, BRepPrimAPI, GProp, GeomAbs, NCollection, TopAbs, TopExp, TopoDS
+
+chamfer, wall = float(sys.argv[1]), float(sys.argv[2])
+
+
+def height(shape):
+    props = GProp.GProp_GProps()
+    BRepGProp.BRepGProp.SurfaceProperties_s(shape, props)
+    return props.CentreOfMass().Z()
+
+
+box = BRepPrimAPI.BRepPrimAPI_MakeBox(40.0, 40.0, 30.0).Shape()
+top = max(TopExp.TopExp_Explorer(box, TopAbs.TopAbs_FACE), key=height)
+maker = BRepFilletAPI.BRepFilletAPI_MakeChamfer(box)
+for edge in TopExp.TopExp_Explorer(top, TopAbs.TopAbs_EDGE):
+    maker.Add(chamfer, TopoDS.Edge(edge))
+solid = maker.Shape()
+opening = NCollection.NCollection_List[TopoDS.TopoDS_Shape]()
+opening.Append(min(TopExp.TopExp_Explorer(solid, TopAbs.TopAbs_FACE), key=height))
+thick = BRepOffsetAPI.BRepOffsetAPI_MakeThickSolid()
+thick.MakeThickSolidByJoin(solid, opening, -wall, 1e-4, BRepOffset.BRepOffset_Skin, True, False, GeomAbs.GeomAbs_Intersection, True)
+if thick.IsDone():
+    props = GProp.GProp_GProps()
+    BRepGProp.BRepGProp.VolumeProperties_s(thick.Shape(), props)
+    print(f"{props.Mass():.3f}")
+else:
+    print("not done")
+"""
+
+
+@pytest.mark.skipif(sys.platform == "emscripten", reason="Pyodide Wasm cannot spawn child processes")
+@pytest.mark.parametrize("chamfer, wall, expected", [(3.0, 5.1, "25203.813"), (3.0, 5.2, "not done"), (3.0, 6.5, "not done"), (3.7, 6.5, "not done")])
+def test_thick_solid_of_a_chamfered_box_does_not_crash(chamfer, wall, expected):
+    """With walls that make the offset of a chamfer face vanish, unpatched OCCT reads through a null pointer (join by
+    intersection); with patch 0018 it reports "not done". In a process of its own, because the crash cannot be caught."""
+    run = subprocess.run([sys.executable, "-c", CHAMFERED_BOX, str(chamfer), str(wall)], capture_output=True, text=True, check=False)
+    assert (run.returncode, run.stdout.strip()) == (0, expected), run.stderr
+
+
+def _offset(shape: TopoDS.TopoDS_Shape, distance: float, join: GeomAbs.GeomAbs_JoinType) -> TopoDS.TopoDS_Shape:
+    maker = BRepOffsetAPI.BRepOffsetAPI_MakeThickSolid()
+    maker.MakeThickSolidByJoin(shape, NCollection.NCollection_List[TopoDS.TopoDS_Shape](), distance, 1e-4, BRepOffset.BRepOffset_Skin, True, False, join, True)
+    assert maker.IsDone(), maker.MakeOffset().Error()
+    assert BRepCheck.BRepCheck_Analyzer(maker.Shape()).IsValid()
+    return maker.Shape()
+
+
+@pytest.mark.parametrize("distance", [-3.0, 2.0])
+@pytest.mark.parametrize("kind", ["sphere", "cone"])
+def test_offset_of_a_located_shape_with_poles(kind, distance):
+    """nanocct's OCCT patch 0019: unpatched OCCT refuses a shape with a pole that is placed by a location
+    (BRepOffset_BadNormalsOnGeometry), and, past that check, puts the tip of an offset cone where it is without the location."""
+    if kind == "sphere":
+        shape = BRepPrimAPI.BRepPrimAPI_MakeSphere(15.0).Shape()
+        expected = 4 / 3 * math.pi * (15 + distance) ** 3
+    else:
+        shape = BRepPrimAPI.BRepPrimAPI_MakeCone(20.0, 0.0, 30.0).Shape()
+        height = 30 + distance + distance * math.hypot(20, 30) / 20          # the base and the side moved outwards by distance
+        expected = math.pi * (height * 20 / 30) ** 2 * height / 3
+    turn, shift = gp.gp_Trsf(), gp.gp_Trsf()
+    turn.SetRotation(gp.gp_Ax1(gp.gp_Pnt(1, 2, 3), gp.gp_Dir(1, 1, 1)), 0.7)
+    shift.SetTranslation(gp.gp_Vec(100, -20, 5))
+    for join in (GeomAbs.GeomAbs_Intersection,) if kind == "cone" else (GeomAbs.GeomAbs_Arc, GeomAbs.GeomAbs_Intersection):
+        assert abs(_volume(_offset(shape, distance, join))) == pytest.approx(expected, rel=1e-6)
+        located = shape.Moved(TopLoc.TopLoc_Location(shift)).Moved(TopLoc.TopLoc_Location(turn))
+        assert abs(_volume(_offset(located, distance, join))) == pytest.approx(expected, rel=1e-6)
