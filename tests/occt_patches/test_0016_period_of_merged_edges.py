@@ -11,6 +11,7 @@ import pytest
 
 from nanocct import BRepAlgoAPI, BRepPrimAPI, TopoDS, gp
 from patch_shapes import arc, cut, line, merge_errors, planar_face, revolved, unified
+from touching_pipes import fuse_errors, random_pipes, shared_volume
 
 Z_AXIS = gp.gp_Ax2(gp.gp_Pnt(0, 0, 0), gp.gp_Dir(0, 0, 1), gp.gp_Dir(1, 0, 0))
 
@@ -128,3 +129,13 @@ def test_a_hole_stays_in_its_face_when_its_edges_are_merged(make, number):
     """The volume is compared with the solid's before the merge: there is no simple formula for a hole through a curved wall."""
     errors = {i: merge_errors(make(random.Random(f"0016 {make.__name__} {i}")), None) for i in range(number)}
     assert {i: error for i, error in errors.items() if error != ""} == {}
+
+
+@pytest.mark.parametrize("number", [11, 27, 31, 49, 63])
+def test_a_merged_seam_of_a_closed_surface_keeps_its_two_sides(number):
+    """The side of a loft is closed without being periodic. The loop in which two pipes that touch from inside intersect cuts the seam of
+    the large one into pieces; both pcurves of the merged seam came out on one side of the face. Unpatched OCCT is right here."""
+    small, large, made, fuzzy, _ = random_pipes(number)
+    assert made == "lofted"
+    expected = small.volume() + large.volume() - shared_volume(small, large, 121)
+    assert fuse_errors(small, large, expected, made, fuzzy, [(180, 180)]) == []

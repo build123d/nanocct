@@ -7,7 +7,7 @@ import itertools
 
 import pytest
 
-from touching_pipes import TURNS, Pipe, fuse_errors, random_pipes_errors, shared_volume
+from touching_pipes import TURNS, Pipe, fuse_errors, random_pipes_errors, shared_volume, sized_pipes_errors
 
 
 @pytest.mark.parametrize("fuzzy", [0.0, 1e-6])
@@ -26,3 +26,17 @@ def test_the_next_edge_of_a_wire_is_found_within_the_tolerance_of_its_vertex(num
     """Patch 0002: random pipes, with 4 positions of the seams each, in both orders. Without it OCCT does not get round the wire of a split
     side face and takes it for a hole."""
     assert random_pipes_errors(number) == []
+
+
+@pytest.mark.parametrize("inner, outer", [(7, 18), (8, 24), (9, 21), (10, 23), (11, 23), (12, 17), (12, 19), (13, 20), (14, 21), (14, 24), (15, 25)])
+def test_the_pipes_of_the_issue_with_other_radii(inner, outer):
+    """The seams as build123d makes them, both at the touching point, with and without a fuzzy value."""
+    assert [error for fuzzy in (0.0, 1e-6) for error in sized_pipes_errors(inner, outer, [(180, 180)], fuzzy)] == []
+
+
+@pytest.mark.parametrize("inner, outer, turns, fuzzy", [(9, 15, (180, 180), 0.0), (8, 19, (180, 180), 0.0), (13, 21, (180, 180), 0.0),
+                                                        (9, 19, (0, 180), 1e-6), (14, 25, (0, 180), 0.0)])
+def test_a_curve_whose_last_piece_is_left_out_still_reaches_its_vertex(inner, outer, turns, fuzzy):
+    """Patch 0003: near the touching point the two curves of the loop cross each other by a few micrometres. The piece beyond the crossing
+    lies outside the faces on one curve and inside on the other; left out of one alone, the loop is open there."""
+    assert sized_pipes_errors(inner, outer, [turns], fuzzy) == []

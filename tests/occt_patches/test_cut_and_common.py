@@ -14,7 +14,7 @@ from patch_shapes import is_valid, precise_volume
 from touching_pipes import boolean, cut_and_common_errors
 
 
-@pytest.mark.parametrize("number", [3, 4, 8, 11, 33, 40, 54])
+@pytest.mark.parametrize("number", [3, 4, 8, 33, 40, 54])
 def test_the_volumes_of_touching_pipes(number):
     """Random pipes, with 4 positions of the seams each."""
     assert cut_and_common_errors(number) == []

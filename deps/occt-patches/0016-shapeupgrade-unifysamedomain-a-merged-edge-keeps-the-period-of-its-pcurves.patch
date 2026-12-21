@@ -17,7 +17,9 @@ out around u = 0 instead of 2pi, and the result was invalid (BRepCheck).
 The patch: a glued chain goes through UnionPCurves as lines and circles do. There an edge whose 3D curve is a
 B-spline gets the projection of that curve, as an edge whose joined pcurves have the wrong range already did, and a
 projection is put in the period of the joined pcurve: shifted by the whole periods between their starts. The edge
-pass's ShapeFix_Face does not run FixShifted: the merged edges keep the period of their pieces.
+pass's ShapeFix_Face does not run FixShifted: the merged edges keep the period of their pieces. A surface that is
+closed without being periodic, such as the side of a loft, is treated alike, with the range of its parameter as the
+period: otherwise both pcurves of a merged seam come out on the same side of it.
 
 Proof: broken means invalid, an edge tolerance above 1e-3, or a volume more than 1e-6 (relative) off the boolean's.
 The issue's shell with its tool turned about its axis in steps of 45 degrees, 8 cases: 4 broken before, none after.
@@ -29,13 +31,14 @@ without FixShifted off 2 fixed and 4 broken, without the period of the joined pc
 joined pcurves themselves instead of the projection also fix all 11, but approximate rational pieces otherwise than
 the 3D curve: the area of a notched band written round a cylinder (build123d's test_a_whole_turn_gets_a_seam_edge)
 came out 0.0016 off, with the projection it is as before. Of patch 0015's 680 cases, 678 are identical and 2 change
-their volume by 1.1e-14.
+their volume by 1.1e-14. Fuses of two lofted pipes that touch from inside where their seams lie, 40 pairs, both
+orders: 5 pairs were right without this patch and lost 6 to 18 per cent of their volume when the period was used on
+periodic surfaces only; they are right.
 
 diff --git a/src/ModelingAlgorithms/TKShHealing/ShapeUpgrade/ShapeUpgrade_UnifySameDomain.cxx b/src/ModelingAlgorithms/TKShHealing/ShapeUpgrade/ShapeUpgrade_UnifySameDomain.cxx
-index 7ba5d414..64d6533e 100644
 --- a/src/ModelingAlgorithms/TKShHealing/ShapeUpgrade/ShapeUpgrade_UnifySameDomain.cxx
 +++ b/src/ModelingAlgorithms/TKShHealing/ShapeUpgrade/ShapeUpgrade_UnifySameDomain.cxx
-@@ -2082,7 +2082,9 @@ void ShapeUpgrade_UnifySameDomain::UnionPCurves(const NCollection_Sequence<TopoD
+@@ -2082,7 +2082,9 @@
      }
    }
  
@@ -46,27 +49,36 @@ index 7ba5d414..64d6533e 100644
    {
      for (int ii = 1; ii <= ResPCurves.Length(); ii++)
      {
-@@ -2094,6 +2096,33 @@ void ShapeUpgrade_UnifySameDomain::UnionPCurves(const NCollection_Sequence<TopoD
+@@ -2094,6 +2096,42 @@
        occ::handle<Geom2d_Curve> aNewPCurve;
        if (aToolProj.Perform(aCurve, aFirst3d, aLast3d, aNewPCurve))
        {
 +        // the projection does not know where the face lies in the period: start it where the
-+        // joined pcurve starts
-+        const gp_Pnt2d aJoined = ResPCurves(ii)->Value(ResFirsts(ii));
-+        const gp_Pnt2d aProj   = aNewPCurve->Value(aFirst3d);
++        // joined pcurve starts. A surface that is closed without being periodic (a loft) has two
++        // sides of its seam as well, one range of the parameter apart.
++        double aU1, aU2, aV1, aV2;
++        aSurf->Bounds(aU1, aU2, aV1, aV2);
++        const double   aUPeriod = aSurf->IsUPeriodic() ? aSurf->UPeriod()
++                                  : aSurf->IsUClosed() ? aU2 - aU1
++                                                       : 0.;
++        const double   aVPeriod = aSurf->IsVPeriodic() ? aSurf->VPeriod()
++                                  : aSurf->IsVClosed() ? aV2 - aV1
++                                                       : 0.;
++        const gp_Pnt2d aJoined  = ResPCurves(ii)->Value(ResFirsts(ii));
++        const gp_Pnt2d aProj    = aNewPCurve->Value(aFirst3d);
 +        gp_Vec2d       aShift(0., 0.);
-+        if (aSurf->IsUPeriodic())
++        if (aUPeriod > 0.)
 +        {
-+          const double aPer = aSurf->UPeriod(), aDu = aJoined.X() - aProj.X();
++          const double aPer = aUPeriod, aDu = aJoined.X() - aProj.X();
 +          const double aK = std::round(aDu / aPer);
 +          if (std::abs(aDu - aK * aPer) < 1.e-3 * aPer)
 +          {
 +            aShift.SetX(aK * aPer);
 +          }
 +        }
-+        if (aSurf->IsVPeriodic())
++        if (aVPeriod > 0.)
 +        {
-+          const double aPer = aSurf->VPeriod(), aDv = aJoined.Y() - aProj.Y();
++          const double aPer = aVPeriod, aDv = aJoined.Y() - aProj.Y();
 +          const double aK = std::round(aDv / aPer);
 +          if (std::abs(aDv - aK * aPer) < 1.e-3 * aPer)
 +          {
@@ -80,7 +92,7 @@ index 7ba5d414..64d6533e 100644
          ResPCurves(ii) = aNewPCurve;
        }
        else
-@@ -2513,6 +2542,8 @@ bool ShapeUpgrade_UnifySameDomain::MergeSubSeq(
+@@ -2513,6 +2551,8 @@
      if (NeedUnion)
      {
        OutEdge = GlueEdgesWith3DCurves(theChain, VF, VL);
@@ -89,7 +101,7 @@ index 7ba5d414..64d6533e 100644
        return true;
      }
    }
-@@ -3160,6 +3191,9 @@ static void SetFixWireModes(ShapeFix_Face& theSff)
+@@ -3160,6 +3200,9 @@
    aFixWire->ModifyRemoveLoopMode()                = 0;
    aFixWire->FixGapsByRangesMode()                 = false;
    aFixWire->FixSmallMode()                        = 0;

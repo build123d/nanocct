@@ -1,0 +1,285 @@
+nanocct's patch to OCCT 8.0.2, under OCCT's licence:
+SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+BOPAlgo: pieces of two edges between the same vertices that lie on each other become one edge (a common block). Five
+defects in how OCCT decides on this and carries it out, found with the pipes of build123d #1390, whose bases touch
+from inside.
+
+(1) BOPAlgo_PaveFiller::ForceInterfEE took two pieces for one if they have one common part, however short it is. The
+loop in which the side faces of the pipes intersect begins and ends in the touching point, and so does the base
+circle of a pipe; the loop leaves the point along the circle, and the two were joined over a common part of 0.00003
+of the circle. The vertex got a tolerance of about 40. The common part must run along at least half of both pieces.
+
+(2) ForceInterfEE compares the existing edges before the section edges cut them. The lowest pieces of the seams of
+the two pipes, between the touching point and the point where the loop crosses the seams, come after that. They lie
+on each other but stayed two edges; a side face took one of them on one side of its seam and the other one on the
+other side, the shell was open, and a solid was missing without a warning. Where the pieces of existing edges are
+collected (UpdateFaceInfo), those that lie on each other are now joined (new functions IsSamePiece and
+JoinSamePieces); the code there that makes common blocks of pieces with the same edge does the rest.
+
+(3) UpdateExistingPaveBlocks carries a piece of one edge of a common block over to the other edges, and finds the
+parameters by the vertices. A closed edge has its vertex at both ends, and the first one was taken: a tiny piece at
+the end of a base circle became the whole circle without that piece, and the fuse returned no shape. The end at which
+the piece lies is taken.
+
+(4) BOPAlgo_Tools::ComputeToleranceOfCB measures the distance from a point to an edge at the feet of perpendiculars
+only. Where the nearest point is an end of the piece it took the far side of the circle, and a vertex got a tolerance
+of 35. The ends count as well.
+
+(5) PostTreatFF looked up the vertices of the real pave block of a common block in the data structure without adding
+those that are not there yet, and CheckSelfInterference then read a shape with the index -1: a segmentation fault,
+with unpatched OCCT as well (lofted pipes, radii 12.9 and 37, seams turned by 1.1 and 31.3 degrees). They are added.
+
+Proof: of the 1344 fuses described in 0003, 5 are wrong with all patches; without (1) 7 and 7 more are invalid,
+without (2) 14, without (3) 7, without (4) 6.
+
+diff --git a/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_3.cxx b/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_3.cxx
+index 43ce5daf..2285e4cd 100644
+--- a/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_3.cxx
++++ b/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_3.cxx
+@@ -1291,6 +1291,20 @@ void BOPAlgo_PaveFiller::ForceInterfEE(const Message_ProgressRange& theRange)
+     }
+ 
+     occ::handle<BOPDS_PaveBlock> aPB[] = {anEdgeEdge.PaveBlock1(), anEdgeEdge.PaveBlock2()};
++
++    // The pieces coincide only if the common part runs along both of them: two closed edges
++    // through one vertex may touch there, and lie apart everywhere else
++    double aTB[4];
++    aPB[0]->Range(aTB[0], aTB[1]);
++    aPB[1]->Range(aTB[2], aTB[3]);
++    const IntTools_Range& aRC1 = aCP.Range1();
++    const IntTools_Range& aRC2 = aCP.Ranges2()(1);
++    if (aRC1.Last() - aRC1.First() < 0.5 * (aTB[1] - aTB[0])
++        || aRC2.Last() - aRC2.First() < 0.5 * (aTB[3] - aTB[2]))
++    {
++      continue;
++    }
++
+     const int                    nE1   = aPB[0]->OriginalEdge();
+     const int                    nE2   = aPB[1]->OriginalEdge();
+ 
+diff --git a/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx b/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx
+index cf4b7952..a78b3794 100644
+--- a/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx
++++ b/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx
+@@ -29,6 +29,7 @@
+ #include <BOPDS_FaceInfo.hxx>
+ #include <BOPDS_Interf.hxx>
+ #include <BOPDS_Iterator.hxx>
++#include <BOPDS_Pair.hxx>
+ #include <NCollection_List.hxx>
+ #include <BOPDS_Pave.hxx>
+ #include <NCollection_Map.hxx>
+@@ -37,6 +38,7 @@
+ #include <NCollection_DynamicArray.hxx>
+ #include <BOPTools_AlgoTools.hxx>
+ #include <BOPTools_AlgoTools3D.hxx>
++#include <BRepAdaptor_Curve.hxx>
+ #include <BOPTools_BoxSelector.hxx>
+ #include <BOPTools_Parallel.hxx>
+ #include <Bnd_Tools.hxx>
+@@ -59,6 +61,7 @@
+ #include <IntTools.hxx>
+ #include <IntTools_Context.hxx>
+ #include <IntTools_Curve.hxx>
++#include <IntTools_EdgeEdge.hxx>
+ #include <IntTools_EdgeFace.hxx>
+ #include <IntTools_FaceFace.hxx>
+ #include <IntTools_PntOn2Faces.hxx>
+@@ -1705,8 +1708,20 @@ void BOPAlgo_PaveFiller::PostTreatFF(
+               BOPDS_Pave aPaveR1, aPaveR2;
+               aPaveR1 = aPBRx->Pave1();
+               aPaveR2 = aPBRx->Pave2();
+-              aPaveR1.SetIndex(myDS->Index(aPDS->Shape(aPaveR1.Index())));
+-              aPaveR2.SetIndex(myDS->Index(aPDS->Shape(aPaveR2.Index())));
++              // The real pave block of a common block may have other vertices than the one at
++              // hand, which are not in the data structure yet
++              for (BOPDS_Pave* pPaveR : {&aPaveR1, &aPaveR2})
++              {
++                aV = aPDS->Shape(pPaveR->Index());
++                iV = myDS->Index(aV);
++                if (iV < 0)
++                {
++                  aSI.SetShapeType(TopAbs_VERTEX);
++                  aSI.SetShape(aV);
++                  iV = myDS->Append(aSI);
++                }
++                pPaveR->SetIndex(iV);
++              }
+               //
+               (*pPBC)->SetPave1(aPaveR1);
+               (*pPBC)->SetPave2(aPaveR2);
+@@ -1788,6 +1803,119 @@ void BOPAlgo_PaveFiller::PostTreatFF(
+ 
+ //=================================================================================================
+ 
++// Whether two pieces of edges lie on each other over the whole of both. The parameters of a
++// piece are those of its own edge, not of the original one.
++static bool IsSamePiece(const occ::handle<BOPDS_PaveBlock>& thePB1,
++                        const occ::handle<BOPDS_PaveBlock>& thePB2,
++                        const BOPDS_PDS&                    theDS,
++                        const double                        theFuzz)
++{
++  double aT11, aT12, aT21, aT22;
++  thePB1->Range(aT11, aT12);
++  thePB2->Range(aT21, aT22);
++  IntTools_EdgeEdge anEE;
++  anEE.SetEdge1(TopoDS::Edge(theDS->Shape(thePB1->Edge())), aT11, aT12);
++  anEE.SetEdge2(TopoDS::Edge(theDS->Shape(thePB2->Edge())), aT21, aT22);
++  anEE.SetFuzzyValue(theFuzz);
++  anEE.UseQuickCoincidenceCheck(true);
++  anEE.Perform();
++  if (!anEE.IsDone() || anEE.CommonParts().Length() != 1
++      || anEE.CommonParts()(1).Type() != TopAbs_EDGE)
++  {
++    return false;
++  }
++  const IntTools_CommonPrt& aCP = anEE.CommonParts()(1);
++  const IntTools_Range&     aR1 = aCP.Range1();
++  const IntTools_Range&     aR2 = aCP.Ranges2()(1);
++  return aR1.Last() - aR1.First() >= 0.5 * (aT12 - aT11)
++         && aR2.Last() - aR2.First() >= 0.5 * (aT22 - aT21);
++}
++
++//=================================================================================================
++
++// The existing edges were compared with each other before the section edges cut them
++// (ForceInterfEE). Pieces of two of them between the same vertices may lie on each other, such as
++// the lowest pieces of the seams of two pipes that touch: they become one edge, by joining their
++// lists in theEdgeLPB, of which the caller makes a common block.
++static void JoinSamePieces(
++  const NCollection_DataMap<occ::handle<BOPDS_PaveBlock>,
++                            NCollection_List<occ::handle<BOPDS_PaveBlock>>>&          theDME,
++  const NCollection_DataMap<int, int>&                                      theDMV,
++  const BOPDS_PDS&                                                          theDS,
++  const double                                                              theFuzz,
++  NCollection_DataMap<int, NCollection_List<occ::handle<BOPDS_PaveBlock>>>& theEdgeLPB)
++{
++  // Edges of the pieces per pair of vertices
++  NCollection_IndexedDataMap<BOPDS_Pair, NCollection_List<int>> aPairs;
++  for (NCollection_DataMap<occ::handle<BOPDS_PaveBlock>,
++                           NCollection_List<occ::handle<BOPDS_PaveBlock>>>::Iterator aItE(theDME);
++       aItE.More();
++       aItE.Next())
++  {
++    NCollection_List<occ::handle<BOPDS_PaveBlock>>::Iterator aItPB(aItE.Value());
++    for (; aItPB.More(); aItPB.Next())
++    {
++      const int nE = aItPB.Value()->Edge();
++      int       nV[2];
++      aItPB.Value()->Indices(nV[0], nV[1]);
++      for (int i = 0; i < 2; ++i)
++      {
++        const int* pSD = theDMV.Seek(nV[i]);
++        if (pSD != nullptr)
++        {
++          nV[i] = *pSD;
++        }
++      }
++      if (nV[0] == nV[1] || !theEdgeLPB.IsBound(nE))
++      {
++        continue;
++      }
++      const BOPDS_Pair       aPair(nV[0], nV[1]);
++      NCollection_List<int>* pLE = aPairs.ChangeSeek(aPair);
++      if (pLE == nullptr)
++      {
++        pLE = &aPairs(aPairs.Add(aPair, NCollection_List<int>()));
++      }
++      if (!pLE->Contains(nE))
++      {
++        pLE->Append(nE);
++      }
++    }
++  }
++  //
++  for (int i = 1; i <= aPairs.Extent(); ++i)
++  {
++    NCollection_List<int>& aLE = aPairs(i);
++    for (NCollection_List<int>::Iterator aIt1(aLE); aIt1.More(); aIt1.Next())
++    {
++      const int                       nE1 = aIt1.Value();
++      NCollection_List<int>::Iterator aIt2 = aIt1;
++      for (aIt2.Next(); aIt2.More();)
++      {
++        const int                          nE2  = aIt2.Value();
++        const occ::handle<BOPDS_PaveBlock> aPB1 = theEdgeLPB.Find(nE1).First();
++        const occ::handle<BOPDS_PaveBlock> aPB2 = theEdgeLPB.Find(nE2).First();
++        if (aPB1->OriginalEdge() == aPB2->OriginalEdge()
++            || !IsSamePiece(aPB1, aPB2, theDS, theFuzz))
++        {
++          aIt2.Next();
++          continue;
++        }
++        NCollection_List<occ::handle<BOPDS_PaveBlock>>::Iterator aItPB(theEdgeLPB.Find(nE2));
++        for (; aItPB.More(); aItPB.Next())
++        {
++          aItPB.Value()->SetEdge(nE1);
++          theEdgeLPB.ChangeFind(nE1).Append(aItPB.Value());
++        }
++        theEdgeLPB.UnBind(nE2);
++        aLE.Remove(aIt2);
++      }
++    }
++  }
++}
++
++//=================================================================================================
++
+ void BOPAlgo_PaveFiller::UpdateFaceInfo(
+   NCollection_DataMap<occ::handle<BOPDS_PaveBlock>, NCollection_List<occ::handle<BOPDS_PaveBlock>>>&
+                                                  theDME,
+@@ -1882,6 +2010,8 @@ void BOPAlgo_PaveFiller::UpdateFaceInfo(
+     aMF.Add(nF2);
+   }
+ 
++  JoinSamePieces(theDME, theDMV, myDS, myFuzzyValue, anEdgeLPB);
++
+   bool bNewCB = false;
+   {
+     // Unify pave blocks of the existing edges united on the post-treat stage
+@@ -3603,6 +3733,24 @@ void BOPAlgo_PaveFiller::UpdateExistingPaveBlocks(
+               }
+             }
+           }
++          // A closed edge has its vertex at both ends: the pave is at the end at which the
++          // piece lies
++          const int nVC = aPB2->Pave1().Index();
++          if (nVC == aPB2->Pave2().Index()
++              && (aPave[0].Index() == nVC) != (aPave[1].Index() == nVC))
++          {
++            const int               iC    = (aPave[0].Index() == nVC) ? 0 : 1;
++            const double            aTOth = aPave[1 - iC].Parameter();
++            const double            aTC1  = aPB2->Pave1().Parameter();
++            const double            aTC2  = aPB2->Pave2().Parameter();
++            const BRepAdaptor_Curve aBACV(TopoDS::Edge(myDS->Shape(aPBValue->Edge())));
++            const BRepAdaptor_Curve aBACE(TopoDS::Edge(myDS->Shape(nE)));
++            const gp_Pnt            aPMid =
++              aBACV.Value(0.5 * (aPBValuePaves[0].Parameter() + aPBValuePaves[1].Parameter()));
++            const double aD1 = aPMid.SquareDistance(aBACE.Value(0.5 * (aTC1 + aTOth)));
++            const double aD2 = aPMid.SquareDistance(aBACE.Value(0.5 * (aTC2 + aTOth)));
++            aPave[iC].SetParameter(aD1 <= aD2 ? aTC1 : aTC2);
++          }
+           //
+           if (aPave[1].Parameter() < aPave[0].Parameter())
+           {
+diff --git a/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_Tools.cxx b/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_Tools.cxx
+index bdf607ae..1ec1caaa 100644
+--- a/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_Tools.cxx
++++ b/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_Tools.cxx
+@@ -313,7 +313,14 @@ double BOPAlgo_Tools::ComputeToleranceOfCB(const occ::handle<BOPDS_CommonBlock>&
+         aProjPC.Perform(aP);
+         if (aProjPC.NbPoints())
+         {
+-          double aTolNew = aTol + aProjPC.LowerDistance();
++          // The nearest point may be an end of the piece, where no perpendicular meets it
++          double aTB1, aTB2;
++          aPB->Range(aTB1, aTB2);
++          const BRepAdaptor_Curve aBAC(aE);
++          const double            aDist =
++            std::min(aProjPC.LowerDistance(),
++                     std::min(aP.Distance(aBAC.Value(aTB1)), aP.Distance(aBAC.Value(aTB2))));
++          double aTolNew = aTol + aDist;
+           if (aTolNew > aTolMax)
+           {
+             aTolMax = aTolNew;

@@ -9,22 +9,29 @@ where it and a boundary edge join the same two vertices without forming a common
 piece, its neighbours take the boundary edge, the piece belongs to one face only, the shell stays open and the solid
 builder leaves that solid's faces unused.
 
-The case: two lofted pipes whose bases touch from inside, the smaller pipe's seam at the touching point, the larger
-pipe as the argument (build123d #1390, seams turned 0 and 180 degrees): the end of a section curve runs 0.84 um along
-the base circle, up to 2.8e-5 below the base plane and outside both side faces (edge tolerance 5e-6). The fuse of the
-section edges cuts it off where it meets the circle again; the piece is 2.8e-5 from the circle piece between the same
-vertices, so the two stay separate edges, and the smaller pipe is lost.
+The case: two lofted pipes whose bases touch from inside (build123d #1390). The end of a section curve runs along the
+base circle and leaves both side faces by up to some micrometres. The fuse of the section edges cuts it off where it
+meets the circle, or the other curve of the loop, again; the piece lies outside the faces.
 
 The patch: a piece of a section edge that the fuse split into more pieces, and that is not a common block, goes into
-the section curve only if it passes MakeBlocks' check. A section edge the fuse does not split, and the pieces in
-common blocks, are taken as before.
+the section curve only if it passes MakeBlocks' check. If it does not, its two vertices become one (MakeSDVertices),
+as those of a micro edge, if they are less than 0.01 apart: the piece beside the touching point is the last one of
+its curve, and left out alone it would leave the curve hanging beside the vertex to which it leads, while the other
+curve of the loop, whose piece lies inside, still reaches it. Beside that point the faces are almost tangent, and
+where two curves cross there is uncertain by some thousandths. A section edge the fuse does not split, and the pieces
+in common blocks, are taken as before.
 
-Proof (the pipes of #1390, both swept and lofted, the seams turned to 16 positions, both orders, the pipes taken as
-Solid, with patches 0001 and 0002): lofted, build123d's fuse and + 13 of 16 positions without this patch, 14 of 16
-with it; swept 16 of 16 in both.
+A section curve whose two ends become one vertex this way is closed. UpdatePaveBlocks computes its shrunk data, and
+BOPDS_DS::IsValidShrunkData then read the original edge of the pave block, which a section edge does not have (index
+-1), and the process ended with a segmentation fault. It now answers that the data is to be computed anew.
+
+Proof: 1344 fuses of lofted pipes, radii 7 to 15 and 11 to 26 and 60 pairs with one decimal, the other sizes as in
+the issue or within 20 per cent of them, 4 positions of the seams, both orders, against volumes computed without
+OCCT: 5 are wrong with all patches, 29 without this one, 17 if the pieces are left out without uniting their
+vertices.
 
 diff --git a/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx b/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx
-index d25c05d7..0578717f 100644
+index d25c05d7..2f156789 100644
 --- a/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx
 +++ b/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx
 @@ -1177,6 +1177,29 @@ void BOPAlgo_PaveFiller::MakeSDVerticesFF(
@@ -57,7 +64,16 @@ index d25c05d7..0578717f 100644
  void BOPAlgo_PaveFiller::PostTreatFF(
    NCollection_IndexedDataMap<TopoDS_Shape, BOPDS_CoupleOfPaveBlocks, TopTools_ShapeMapHasher>&
      theMSCPB,
-@@ -1660,7 +1683,8 @@ void BOPAlgo_PaveFiller::PostTreatFF(
+@@ -1210,6 +1233,8 @@ void BOPAlgo_PaveFiller::PostTreatFF(
+   BOPAlgo_PaveFiller             aPF(theAllocator);
+   aPF.SetIsPrimary(false);
+   aPF.SetNonDestructive(myNonDestructive);
++  // Vertices of the pieces that are left out, connected
++  NCollection_IndexedDataMap<int, NCollection_List<int>> aLeftOut(1, theAllocator);
+   //
+   NCollection_DynamicArray<BOPDS_InterfFF>& aFFs  = myDS->InterfFF();
+   int                                       aNbFF = aFFs.Length();
+@@ -1660,16 +1685,61 @@ void BOPAlgo_PaveFiller::PostTreatFF(
                (*pPBC)->SetOriginalEdge(aPB1->OriginalEdge());
                aDMExEdges.ChangeFind(aPB1).Append(*pPBC);
              }
@@ -67,3 +83,70 @@ index d25c05d7..0578717f 100644
              {
                aLPBC.Append(*pPBC);
              }
++            else
++            {
++              // Without the piece the rest of the curve would end beside the vertex to
++              // which the piece leads: its two vertices become one, as those of a micro edge
++              const double aMaxLen = 1.e-2;
++              const int    n1 = aPave[0].Index(), n2 = aPave[1].Index();
++              const gp_Pnt aP1 = BRep_Tool::Pnt(TopoDS::Vertex(myDS->Shape(n1)));
++              const gp_Pnt aP2 = BRep_Tool::Pnt(TopoDS::Vertex(myDS->Shape(n2)));
++              if (n1 != n2 && aP1.Distance(aP2) < aMaxLen)
++              {
++                BOPAlgo_Tools::FillMap<int>(n1, n2, aLeftOut, theAllocator);
++              }
++            }
+           }
+         }
+       }
+     } // else if (aType==TopAbs_EDGE)
+   } // for (; aItLS.More(); aItLS.Next()) {
+ 
++  // Unite the vertices of the pieces that were left out
++  NCollection_List<NCollection_List<int>> aGroups(theAllocator);
++  BOPAlgo_Tools::MakeBlocks(aLeftOut, aGroups, theAllocator);
++  for (NCollection_List<NCollection_List<int>>::Iterator aItG(aGroups); aItG.More(); aItG.Next())
++  {
++    // the vertices these stand for by now, each once
++    NCollection_List<int> aVerts(theAllocator);
++    for (NCollection_List<int>::Iterator aItV(aItG.Value()); aItV.More(); aItV.Next())
++    {
++      nV = aItV.Value();
++      myDS->HasShapeSD(aItV.Value(), nV);
++      if (!aVerts.Contains(nV))
++      {
++        aVerts.Append(nV);
++      }
++    }
++    if (aVerts.Extent() < 2)
++    {
++      continue;
++    }
++    iV = MakeSDVertices(aVerts, false);
++    for (NCollection_List<int>::Iterator aItV(aItG.Value()); aItV.More(); aItV.Next())
++    {
++      aDMNewSD.Bind(aItV.Value(), iV);
++    }
++    for (NCollection_List<int>::Iterator aItV(aVerts); aItV.More(); aItV.Next())
++    {
++      aDMNewSD.Bind(aItV.Value(), iV);
++    }
++  }
++
+   // Update SD for vertices that did not participate in operation
+   NCollection_DataMap<int, int>::Iterator itDM(aDMNewSD);
+   for (; itDM.More(); itDM.Next())
+diff --git a/src/ModelingAlgorithms/TKBO/BOPDS/BOPDS_DS.cxx b/src/ModelingAlgorithms/TKBO/BOPDS/BOPDS_DS.cxx
+index cd7ae448..826056fc 100644
+--- a/src/ModelingAlgorithms/TKBO/BOPDS/BOPDS_DS.cxx
++++ b/src/ModelingAlgorithms/TKBO/BOPDS/BOPDS_DS.cxx
+@@ -1548,7 +1548,8 @@ void BOPDS_DS::ReleasePaveBlocks()
+ 
+ bool BOPDS_DS::IsValidShrunkData(const occ::handle<BOPDS_PaveBlock>& thePaveBlock)
+ {
+-  if (!thePaveBlock->HasShrunkData())
++  // A section edge has no original edge with which its data could be checked
++  if (!thePaveBlock->HasShrunkData() || thePaveBlock->OriginalEdge() < 0)
+   {
+     return false;
+   }

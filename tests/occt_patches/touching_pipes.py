@@ -1,4 +1,4 @@
-"""Shared by the tests of nanocct's OCCT patches 0001 to 0003 and 0022 to 0025: two pipes whose bases touch from inside.
+"""Shared by the tests of nanocct's OCCT patches 0001 to 0003 and 0022 to 0026: two pipes whose bases touch from inside.
 
 A small pipe starts inside the base of a large one, tangent to it, and both bend away. Their exact volumes, also of what they have in
 common, are computed without OCCT."""
@@ -145,8 +145,18 @@ def random_pipes(number: int) -> tuple[Pipe, Pipe, str, float, list[tuple[float,
     small = Pipe(-(outer - inner), inner, -rng.uniform(1.8, 2.5) * inner, rise)
     large = Pipe(0, outer, rng.uniform(1.8, 2.5) * outer, rise)
     fuzzy = rng.choice((0.0, 1e-6))
-    turns = [(0, 0), (0, 180), (rng.choice(TURNS), rng.choice(TURNS)), (rng.uniform(0, 360), rng.uniform(0, 360))]
+    # 180 and 180: the seams of build123d's circles that are not turned, both where the pipes touch
+    turns = [(180, 180), (0, 0), (0, 180), (rng.choice(TURNS), rng.choice(TURNS)), (rng.uniform(0, 360), rng.uniform(0, 360))]
     return small, large, made, fuzzy, turns
+
+
+def sized_pipes_errors(inner: float, outer: float, turns: list[tuple[float, float]], fuzzy: float,
+                       others: tuple[float, float, float] = (20, 40, 40)) -> list[tuple]:
+    """fuse_errors() of lofted pipes as in build123d #1390 with these radii; `others` are the reaches of the two and their rise."""
+    reach_small, reach_large, rise = others
+    small, large = Pipe(-(outer - inner), inner, -reach_small, rise), Pipe(0, outer, reach_large, rise)
+    expected = small.volume() + large.volume() - shared_volume(small, large, 61)
+    return fuse_errors(small, large, expected, "lofted", fuzzy, turns)
 
 
 def random_pipes_errors(number: int, tolerance: float = math.inf) -> list[tuple]:
