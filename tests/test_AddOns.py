@@ -6,6 +6,7 @@ of `AddOns.Tessellator.NormalsFromSurface(...)` can see at a glance that it is o
 Both helpers exist because a zero-copy view cannot express them. A view moves data that is already there;
 these *compute*, one OCCT call per node or per edge, and that loop has to stay out of Python.
 """
+import math
 import warnings
 
 import numpy as np
@@ -458,3 +459,29 @@ def test_every_submodule_has_its_stub_in_the_package():
     assert here.name == "AddOns" and (here / "__init__.pyi").is_file()
     assert [n for n in subs if not (here / f"{n}.pyi").is_file()] == []
     assert [n for n in subs if (here.parent / f"{n}.pyi").exists()] == []
+
+
+# ---- both classes on a revolved profile with two collinear sloping segments (nanocct issue #6), OCCT patch 0020 --------
+
+
+@pytest.mark.parametrize("cls", [_OCCT, _ADDON], ids=["OCCT", "AddOn"])
+def test_revolved_collinear_segments_merge_into_one_cone(cls):
+    """The two segments give two faces of one cone. Unpatched OCCT merged them with an edge 6.18 off the cone (hidden in
+    the edge tolerance); the AddOn took the face between OCCT's two passes for a failed merge, raised "Courbes non
+    jointives" and left its input invalid."""
+    profile = BRepBuilderAPI.BRepBuilderAPI_MakePolygon()
+    for x, y in ((-10, 0), (-10, 10), (-15, 20), (-20, 30), (-20, 0)):
+        profile.Add(gp.gp_Pnt(x, y, 0))
+    profile.Close()
+    face = BRepBuilderAPI.BRepBuilderAPI_MakeFace(profile.Wire(), True).Face()
+    solid = BRepPrimAPI.BRepPrimAPI_MakeRevol(face, gp.gp_Ax1(gp.gp_Pnt(0, 0, 0), gp.gp_Dir(1, 0, 0))).Shape()
+    unify = cls(solid, True, True, True)
+    unify.AllowInternalEdges(False)
+    unify.Build()
+    for shape, faces in ((unify.Shape(), 3), (solid, 4)):                                    # the result, and the input as it was
+        props = GProp.GProp_GProps()
+        BRepGProp.BRepGProp.VolumeProperties_s(shape, props)
+        assert props.Mass() == pytest.approx(math.pi * 10 * (10 ** 2 + 10 * 30 + 30 ** 2) / 3, rel=1e-6)
+        assert BRepCheck.BRepCheck_Analyzer(shape).IsValid()
+        assert sum(1 for _ in TopExp.TopExp_Explorer(shape, _FACE)) == faces
+        assert max(BRep.BRep_Tool.Tolerance_s(TopoDS.Edge(e)) for e in TopExp.TopExp_Explorer(shape, _EDGE)) < 1e-6

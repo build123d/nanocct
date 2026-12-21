@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 
 from generator.report import read_report
-from nanocct import (BRepBuilderAPI, BRepCheck, BRepGProp, BRepPrimAPI, GProp, NCollection, ShapeAnalysis, ShapeBuild, ShapeCustom,
-                     ShapeExtend, ShapeFix, ShapeUpgrade, TopAbs, TopExp, TopoDS, gp)
+from nanocct import (BRep, BRepAlgoAPI, BRepBuilderAPI, BRepCheck, BRepGProp, BRepPrimAPI, GProp, NCollection, ShapeAnalysis, ShapeBuild,
+                     ShapeCustom, ShapeExtend, ShapeFix, ShapeUpgrade, TopAbs, TopExp, TopLoc, TopoDS, gp)
 
 PACKAGES = ["ShapeBuild", "ShapeExtend", "ShapeConstruct", "ShapeCustom", "ShapeAnalysis", "ShapeFix", "ShapeUpgrade", "ShapeAlgo",
             "ShapeProcess", "ShapeProcessAPI", "SHMessage"]
@@ -102,3 +102,35 @@ def test_shape_process_operations_are_a_set_of_flags():
     context = ShapeProcess_Context()
     assert ShapeProcess.Perform_s(context, set()) is False                    # nothing to do, no operator performed
     assert ShapeProcess.Perform_s(context, "no-such-sequence") is False       # the str overload is still selected
+
+
+def _cone(z: float, bottom: float, top: float, height: float, turn: float, down: bool) -> TopoDS.TopoDS_Shape:
+    """A truncated cone (a full one where top is 0) on the Z axis from z upwards; down: made from its top, axis downwards."""
+    x_dir = gp.gp_Dir(math.cos(turn), math.sin(turn), 0)
+    if down:
+        return BRepPrimAPI.BRepPrimAPI_MakeCone(gp.gp_Ax2(gp.gp_Pnt(0, 0, z + height), gp.gp_Dir(0, 0, -1), x_dir), top, bottom, height).Shape()
+    return BRepPrimAPI.BRepPrimAPI_MakeCone(gp.gp_Ax2(gp.gp_Pnt(0, 0, z), gp.gp_Dir(0, 0, 1), x_dir), bottom, top, height).Shape()
+
+
+@pytest.mark.parametrize("located", [False, True])
+@pytest.mark.parametrize("bottom, middle, top, down", [(10, 7, 4, False), (4, 7, 10, False), (10, 7, 4, True), (10, 5, 0, False)])
+def test_faces_of_one_cone_merge_with_their_pcurves_in_place(bottom, middle, top, down, located):
+    """nanocct's OCCT patch 0020: two cones, one on the other, that are one cone. The surfaces of their side faces have their
+    origins at different heights; unpatched OCCT moves the pcurves by the distance along the axis, not along the cone's side,
+    so the merged face is invalid or its edges are off it by up to 0.8, hidden in the edge tolerance."""
+    height = 6.0 if top > 0 else 5.0
+    fused = BRepAlgoAPI.BRepAlgoAPI_Fuse(_cone(0, bottom, middle, height, 0.0, False), _cone(height, middle, top, height, 0.4, down)).Shape()
+    if located:
+        turn = gp.gp_Trsf()
+        turn.SetRotation(gp.gp_Ax1(gp.gp_Pnt(1, 2, 3), gp.gp_Dir(1, 1, 1)), 0.7)
+        fused = fused.Moved(TopLoc.TopLoc_Location(turn))
+    unify = ShapeUpgrade.ShapeUpgrade_UnifySameDomain(fused, True, True, True)
+    unify.Build()
+    result = unify.Shape()
+    assert BRepCheck.BRepCheck_Analyzer(result).IsValid()
+    if top > 0:                                                             # OCCT does not merge cones that end in a tip
+        assert sum(1 for _ in TopExp.TopExp_Explorer(result, TopAbs.TopAbs_FACE)) == 3                 # one side face
+    props = GProp.GProp_GProps()
+    BRepGProp.BRepGProp.VolumeProperties_s(result, props)
+    assert props.Mass() == pytest.approx(math.pi * 2 * height * (bottom ** 2 + bottom * top + top ** 2) / 3, rel=1e-6)
+    assert max(BRep.BRep_Tool.Tolerance_s(TopoDS.Edge(e)) for e in TopExp.TopExp_Explorer(result, TopAbs.TopAbs_EDGE)) < 1e-6

@@ -1,6 +1,6 @@
 # nanocct's patches to OCCT 8.0.2
 
-The patches in this directory fix OCCT defects found with build123d; most are shown by its tests (`tests/test_occt_defects.py` and `tests/test_direct_api/test_shape.py` in build123d), 0018 and 0019 by nanocct's (`tests/test_TKOffset.py`). `deps/fetch-occt-src.sh` calls `deps/patch-occt.sh`, which applies every `*.patch` here to `deps/occt-src` in the order of their names and stamps the set's hash into the checkout's `.git`: a tree patched with another set stops the build. Each patch file starts with its own description; this page puts them side by side per defect. The patches are under OCCT's licence (LGPL-2.1-only WITH OCCT-exception-1.0).
+The patches in this directory fix OCCT defects found with build123d; most are shown by its tests (`tests/test_occt_defects.py` and `tests/test_direct_api/test_shape.py` in build123d), 0018 to 0020 by nanocct's (`tests/test_TKOffset.py`, `tests/test_TKShHealing.py`, `tests/test_AddOns.py`). `deps/fetch-occt-src.sh` calls `deps/patch-occt.sh`, which applies every `*.patch` here to `deps/occt-src` in the order of their names and stamps the set's hash into the checkout's `.git`: a tree patched with another set stops the build. Each patch file starts with its own description; this page puts them side by side per defect. The patches are under OCCT's licence (LGPL-2.1-only WITH OCCT-exception-1.0).
 
 | Patch | Files | Toolkit | Defect |
 |---|---|---|---|
@@ -23,6 +23,7 @@ The patches in this directory fix OCCT defects found with build123d; most are sh
 | 0017 | `ShapeUpgrade_UnifySameDomain.cxx` (`TransformPCurves`, `ReconstructMissedSeam`) | TKShHealing | build123d #902 |
 | 0018 | `BRepOffset_MakeOffset_1.cxx` (`UpdateIntersectedEdges`) | TKOffset | thick solid of a chamfered box crashes |
 | 0019 | `BRepOffset_MakeOffset.cxx` (`CheckInputData`), `BRepOffset_Offset.cxx` (`Init`) | TKOffset | offset of a located shape with a pole or a cone tip is refused |
+| 0020 | `ShapeUpgrade_UnifySameDomain.cxx` (`TransformPCurves`) | TKShHealing | nanocct #6: faces of one cone are merged with their edges off it |
 
 ## build123d #1390: a fuse of two pipes that touch from inside loses a pipe
 
@@ -291,12 +292,28 @@ A sphere, a cone with a tip, or a box with all its edges rounded, moved by a `To
 
 **Not touched:** with the join by arc a cone's tip can end in an exception (16 of the 200) or an unbounded solid (15) wherever the move is made; this does not depend on the location.
 
+## nanocct #6: faces of one cone are merged with their edges off it
+
+Two truncated cones, one on the other, that are one cone (radii 10, 7 and 4, each 6 high), fused and unified: where their seams lie in line the solid is valid, but an edge is 0.71 off the cone, hidden in an edge tolerance of 0.71; where they lie at different angles the solid is invalid. The case of nanocct #6 is a revolved profile with two collinear sloping segments: `ShapeUpgrade_UnifySameDomain` gives a valid solid with an edge tolerance of 6.18, and `nanocct.AddOns.ShapeClean`, which took the face between OCCT's two passes for a failed merge, raises "Courbes non jointives" and leaves its input invalid. The volumes of the valid solids are right in each case, so only the edge tolerance shows the defect. nanocct's tests are `test_faces_of_one_cone_merge_with_their_pcurves_in_place` and `test_revolved_collinear_segments_merge_into_one_cone`.
+
+### 0020: pcurves on a cone move along its side
+
+- **What it does:** `TransformPCurves`, which maps the pcurves of a merged face onto the reference face's surface, divides the distance of the two surfaces' origins along the axis by the cosine of the half angle where the surface is a cone.
+- **What it fixes:** the pcurves were moved in v by the distance along the axis. On a cylinder that is v; on a cone v runs along the side. The pcurves were off by the difference, the distance times (1 / cos - 1).
+- **When it kicks in:** only for faces on conical surfaces whose origins differ.
+- **Why it does not break other cases:** no other surface takes the new lines, and cones with the same origin have the distance 0. A cone's half angle is less than 90 degrees, so the cosine is never 0.
+
+**Generalization:** good means valid, the volume of the exact cone, with a hole of the solid before unifying (1e-6 relative), all pcurves within 1e-5 of their edges and no raised edge tolerance. Cones in two pieces, fused, turned against each other at random: all 60 invalid before, all good now; the same placed by a location, 60 of 60; with a piece made upside down or mirrored, 51 of 60 invalid before, all good now; with a hole across the joint, 37 exceptions and 23 invalid before, all 60 good now; ending in a tip, all 60 invalid before, all good now. Profiles with collinear segments, revolved full and in part, and sectors of cones, 240 cases: 239 with a pcurve off its edge and 1 invalid before, all good now. Cylinders, two different cones that meet, and revolved cones that end in a tip, 180 cases: unchanged. The 1560 cases of patches 0015 to 0017: unchanged.
+
+**Not touched:** cones that end in a tip stay two faces. The degenerated edge of the tip gets no pcurve on the reference face, so the merged wire cannot be closed and the merge is given up; the result is valid.
+
 ## Regression
 
-With all nineteen patches (nanocct 8.0.2.3.dev0), test by test against the released nanocct 8.0.2.2 (unpatched OCCT 8.0.2):
+With all twenty patches (nanocct 8.0.2.3.dev0), test by test against the released nanocct 8.0.2.2 (unpatched OCCT 8.0.2):
 
 - build123d's tests (its `main`, with the #1390, #1597, #1464, #1351, #1469, #545, #955, #1474, #693 and #745 markers removed, #1351's openings corrected, `test_sweep_multi` asserting 23.78 again, the #693 test checking the edge traversal instead of the bound senses, and `TestFuseTangentPipes` added; it unifies with `nanocct.ShapeUpgrade.ShapeUpgrade_UnifySameDomain`, not with `nanocct.AddOns.ShapeClean`): 3494 passed, 3 xfailed; `TestFuseTangentPipes` passes all 128 cases. Unpatched: 3483 passed, 1 failed (`test_fuse_tangent_lofts`), 12 xfailed (among them `test_cut_of_round_faces_across_a_cone_seam`, `test_cut_through_edge_of_ruled_face`, `test_loft_of_offset_profile`, `test_loft_of_rounded_hexagons`, `test_loft_of_slots`, `test_two_interior_edges_together`, `test_sweep_with_guide`, `test_offset_curves_survive_a_round_trip` and the earlier #693 test `test_face_bounds_are_written_forward`), `TestFuseTangentPipes` not run. No other test changes its outcome.
 - OCCT's GTests as ported to nanocct (nanocct-tests, all 27 toolkit directories): 5896 passed, 10 skipped, the same tests as unpatched.
-- nanocct's own tests (`make test`): 1248 passed, 1 skipped; parallel 116 passed, 1 xfailed.
+- nanocct's own tests (`make test`): 1258 passed, 1 skipped; parallel 116 passed, 1 xfailed.
 - OCCT's own tests, built as OCCT's CI builds them (with DRAW), unpatched OCCT 8.0.2 against patches 0001 to 0017: the DRAW test grid with the exclusions of OCCT's Linux CI, 20972 cases, failures retested twice as OCCT's CI does. Two cases change. `bugs heal bug33421` is an improvement: a cylinder fused with its mirror image across a plane perpendicular to its axis is now merged into one cylindrical face, with the counts of a cylinder made in one piece (3 faces, 3 wires, 3 edges, 2 vertices; valid, same volume), which solves the open problem CR33439 the test marks (wrong face, wire and edge counts). The test still expects 3 vertices, so DRAW reports it as failed. `pipe bugs bug24909_2` fails with "Buildsweep : Not Done" in the grid of both builds and passed only in the retest of the unpatched one; its sibling `bug24909_1` fails at random in both builds (50 runs each). OpenCascadeGTest: 7711 passed, 4 skipped, 1 disabled, the same tests in both.
-- The same tests with all nineteen patches against 0001 to 0017: 0018 and 0019 change only functions that DRAW reaches through its offset, thick solid and rolling ball commands, so the cases that call one of these and whose data files are public were run, 2014 cases (the grid `offset`, `bugs modalg_*` and two others). One differs, `offset compshape A3`, which OCCT marks as unstable: it passed in 10 of 20 runs with seventeen patches and in 13 of 20 with nineteen. OpenCascadeGTest, all of it: the same tests pass.
+- The same tests with patches 0001 to 0019 against 0001 to 0017: 0018 and 0019 change only functions that DRAW reaches through its offset, thick solid and rolling ball commands, so the cases that call one of these and whose data files are public were run, 2014 cases (the grid `offset`, `bugs modalg_*` and two others). One differs, `offset compshape A3`, which OCCT marks as unstable: it passed in 10 of 20 runs with seventeen patches and in 13 of 20 with nineteen. OpenCascadeGTest, all of it: the same tests pass.
+- The same tests with all twenty patches against 0001 to 0017: the DRAW cases that call a command which reaches `ShapeUpgrade_UnifySameDomain` and whose data files are public, 521 cases: no difference. OpenCascadeGTest, all of it: the same tests pass.

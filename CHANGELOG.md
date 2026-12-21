@@ -7,6 +7,10 @@
 - `AddOns.ShapeClean.ShapeUpgrade_UnifySameDomain` is deprecated: nanocct's OCCT patches 0015, 0016 and 0017 fix the three defects it works around in OCCT itself (`deps/occt-patches/PATCHES.md`). Use `nanocct.ShapeUpgrade.ShapeUpgrade_UnifySameDomain`, the same class name with the same signatures; constructing the AddOn emits a `DeprecationWarning`.
 - Every type stub names the OCCT header files its docstrings came from, each by its path in the OCCT sources with the classes and functions documented from it and its copyright lines, followed by these files' licence notices, all as the files have them, and the date of the sources it was made from. Until now a stub only referred to "the copyright holders identified in the originating OCCT header files" in general (R-STUB-NOTICE)
 
+**Fixes:**
+
+- `ShapeUpgrade_UnifySameDomain` merges faces of one cone with their edges on it (nanocct's OCCT patch 0020, `deps/occt-patches/PATCHES.md`). Until now fusing two cones that continue each other could give an invalid solid, or a valid one with an edge tolerance as large as the error (6.18 on the solid of the issue). `AddOns.ShapeClean` raised "Courbes non jointives" on such solids and left its input invalid ([#6](https://github.com/build123d/nanocct/issues/6))
+
 ## v8.0.2.2 (2026-12-14)
 
 **Changed:**
