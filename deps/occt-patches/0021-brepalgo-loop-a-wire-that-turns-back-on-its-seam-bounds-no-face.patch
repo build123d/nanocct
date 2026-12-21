@@ -1,0 +1,112 @@
+nanocct's patch to OCCT 8.0.2, under OCCT's licence:
+SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+BRepAlgo_Loop.cxx, Perform: builds the wires of a face from its cut edges. SelectEdge finds the next edge at a
+vertex; it compares the points on the surface only where several edges are left, and takes a single one unchecked. So
+a wire could go along a seam and straight back on it: closed in 3D, but on the surface it jumps from one side of the
+face to the other, and no edge closes it there. It was accepted, and a face was made of it.
+
+The case: BRepOffsetAPI_MakeThickSolid with the join by arc, a cylinder of radius 20 and height 30, its top rim
+chamfered 3 on the plane and 4 down the side, walls of 6.5, the bottom open. Nothing is left of the offset of the
+chamfer, but a face was made of it, bounded by the circle it shares with the offset of the top plane and by its seam.
+The plane gets that circle too, and where a second face came out of the plane's circles, the two faces had no free
+edge between them and were kept as a shell: 8 faces, invalid, volume 21657.414 instead of 6 faces and 23527.780.
+Whether the second face came out depends on the order of the plane's circles, which follows the order in which the
+offset faces are registered, and that is the order of a map keyed by addresses: the same solid was right in some
+builds and wrong in others.
+
+The patch: a wire that turns back on the edge it came along is not accepted if the two pcurves of this edge lie apart
+there and the surface between them is not a single point (a pole, the tip of a cone). The walk over the edges is as
+before.
+
+Proof: the case is right in each of the 6 orders of its three offset faces; before, in 3. Cylinders and cones with
+one and with two chamfered rims, random sizes and walls, each built 4 times with the faces elsewhere in memory,
+against exact volumes; right in every build, before and now: one rim 107 and 150 of 150, a tapered body 98 and 120 of
+120, two rims, closed, 41 and 60 of 60, tapered and closed 62 and 90 of 90, two rims with the bottom open 67 and 78
+of 90. The other 12 of the 90 are those with walls so thick that no opening is left; they are wrong before and now.
+No solid is right in some builds and wrong in others any more, and none that was right before is lost. Unchanged: 160
+convex bodies of revolution, 120 chamfered boxes, 60 cylinders with a filleted rim, 80 other solids, and 200 solids
+with and without poles and cone tips in 4 placements each. One result changes from an invalid solid to "not done": a
+prism of 20 on an ellipse 8 x 2, walls of 0.5 (the smallest radius of the ellipse), one end open, came out with a
+volume of 780.6 instead of 344.3.
+
+diff --git a/src/ModelingAlgorithms/TKBool/BRepAlgo/BRepAlgo_Loop.cxx b/src/ModelingAlgorithms/TKBool/BRepAlgo/BRepAlgo_Loop.cxx
+index b0d3bbd2..c1a5a831 100644
+--- a/src/ModelingAlgorithms/TKBool/BRepAlgo/BRepAlgo_Loop.cxx
++++ b/src/ModelingAlgorithms/TKBool/BRepAlgo/BRepAlgo_Loop.cxx
+@@ -328,6 +328,44 @@ static bool SamePnt2d(const TopoDS_Vertex& V, TopoDS_Edge& E1, TopoDS_Edge& E2,
+   return Dist < Tol;
+ }
+ 
++//=======================================================================
++// function : IsTurnedOnSeam
++// purpose  : Returns true if <NE> is the seam <CE> walked back from <CV>. The
++//           wire is closed there in 3D, but on the surface it jumps from one
++//           side of the face to the other. That is right only where this side
++//           is a single point: a pole, or the tip of a cone.
++//=======================================================================
++
++static bool IsTurnedOnSeam(const TopoDS_Face&   F,
++                           const TopoDS_Edge&   CE,
++                           const TopoDS_Vertex& CV,
++                           const TopoDS_Edge&   NE)
++{
++  if (!NE.IsSame(CE) || NE.Orientation() == CE.Orientation())
++  {
++    return false;
++  }
++  const TopoDS_Face               FF = TopoDS::Face(F.Oriented(TopAbs_FORWARD));
++  double                          f, l;
++  const occ::handle<Geom2d_Curve> C1 = BRep_Tool::CurveOnSurface(CE, FF, f, l);
++  const occ::handle<Geom2d_Curve> C2 = BRep_Tool::CurveOnSurface(NE, FF, f, l);
++  if (C1.IsNull() || C2.IsNull())
++  {
++    return false;
++  }
++  const double   u  = (CE.Orientation() == TopAbs_FORWARD) ? l : f;
++  const gp_Pnt2d P1 = C1->Value(u);
++  const gp_Pnt2d P2 = C2->Value(u);
++  if (P1.Distance(P2) <= Precision::PConfusion())
++  {
++    return false;
++  }
++  const occ::handle<Geom_Surface> S     = BRep_Tool::Surface(FF);
++  const gp_Pnt                    aSide = S->Value(P1.X(), P1.Y());
++  const gp_Pnt aMiddle = S->Value(0.5 * (P1.X() + P2.X()), 0.5 * (P1.Y() + P2.Y()));
++  return aSide.Distance(aMiddle) > BRep_Tool::Tolerance(CV) + Precision::Confusion();
++}
++
+ //=======================================================================
+ // function : SelectEdge
+ // purpose  : Find edge <NE> connected to <CE> by vertex <CV> in the
+@@ -705,7 +743,8 @@ void BRepAlgo_Loop::Perform()
+         break;
+       }
+     }
+-    End = false;
++    End               = false;
++    bool isOpenOnFace = false;
+ 
+     while (!End)
+     {
+@@ -734,6 +773,10 @@ void BRepAlgo_Loop::Perform()
+         End = !SelectEdge(myFace, CE, CV, NE, MVE.ChangeFromKey(CV));
+         if (!End)
+         {
++          if (IsTurnedOnSeam(myFace, CE, CV, NE))
++          {
++            isOpenOnFace = true;
++          }
+           CE = NE;
+           if (MVE.FindFromKey(CV).IsEmpty())
+           {
+@@ -746,7 +789,8 @@ void BRepAlgo_Loop::Perform()
+     // Add new wire to the set of wires
+     //------------------------------------------------
+ 
+-    if (VF.IsSame(CV))
++    // a wire that is closed in 3D but not on the surface bounds no face
++    if (!isOpenOnFace && VF.IsSame(CV))
+     {
+       if (SamePnt2d(VF, EF, CE, myFace))
+       {

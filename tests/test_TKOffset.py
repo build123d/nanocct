@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 
 from generator.report import read_report
-from nanocct import (BRepBuilderAPI, BRepCheck, BRepGProp, BRepOffset, BRepOffsetAPI, BRepPrimAPI, Draft, GProp, GeomAbs, NCollection, TopAbs, TopExp,
-                     TopLoc, TopoDS, gp)
+from nanocct import (BRepBuilderAPI, BRepCheck, BRepFilletAPI, BRepGProp, BRepOffset, BRepOffsetAPI, BRepPrimAPI, Draft, GProp, GeomAbs, NCollection,
+                     TopAbs, TopExp, TopLoc, TopoDS, gp)
 
 PACKAGES = ["BRepOffsetAPI", "Draft", "BRepOffset", "BiTgte"]
 REPORT = Path(__file__).parents[1] / "src" / "cpp" / "TKOffset" / "report.txt"
@@ -146,3 +146,43 @@ def test_offset_of_a_located_shape_with_poles(kind, distance):
         assert abs(_volume(_offset(shape, distance, join))) == pytest.approx(expected, rel=1e-6)
         located = shape.Moved(TopLoc.TopLoc_Location(shift)).Moved(TopLoc.TopLoc_Location(turn))
         assert abs(_volume(_offset(located, distance, join))) == pytest.approx(expected, rel=1e-6)
+
+
+def _height(face: TopoDS.TopoDS_Shape) -> float:
+    props = GProp.GProp_GProps()
+    BRepGProp.BRepGProp.SurfaceProperties_s(face, props)
+    return props.CentreOfMass().Z()
+
+
+def _chamfered_cylinder(both: bool) -> TopoDS.TopoDS_Shape:
+    """Radius 20, height 30, the top rim (and the bottom one) chamfered: 3 on the plane, 4 down the side."""
+    cylinder = BRepPrimAPI.BRepPrimAPI_MakeCylinder(20.0, 30.0).Shape()
+    faces = sorted((TopoDS.Face(f) for f in TopExp.TopExp_Explorer(cylinder, TopAbs.TopAbs_FACE)), key=_height)
+    maker = BRepFilletAPI.BRepFilletAPI_MakeChamfer(cylinder)
+    for face in (faces[-1], faces[0]) if both else (faces[-1],):
+        maker.Add(3.0, 4.0, TopoDS.Edge(next(iter(TopExp.TopExp_Explorer(face, TopAbs.TopAbs_EDGE)))), face)
+    return maker.Shape()
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_the_offset_of_a_chamfer_that_vanishes_leaves_no_face(closed):
+    """nanocct's OCCT patch 0021: walls of 6.5 leave nothing of the offset of the chamfer. Unpatched OCCT made a face of it all
+    the same, and kept it or not depending on where the faces lie in memory, so the solid is built many times here."""
+    if closed:                                                     # both rims chamfered, no opening: the offset body, a cylinder
+        volume, faces = math.pi * 13.5 ** 2 * 17, 3
+    else:                                                          # the bottom open: the solid without a cylinder
+        volume, faces = math.pi * (20 ** 2 * 26 + 4 * (20 ** 2 + 20 * 17 + 17 ** 2) / 3 - 13.5 ** 2 * 23.5), 6
+    kept = []                                                      # the solids stay alive, so that each one gets other addresses
+    for _ in range(30):
+        solid = _chamfered_cylinder(closed)
+        opening = NCollection.NCollection_List[TopoDS.TopoDS_Shape]()
+        if not closed:
+            opening.Append(min(TopExp.TopExp_Explorer(solid, TopAbs.TopAbs_FACE), key=_height))
+        maker = BRepOffsetAPI.BRepOffsetAPI_MakeThickSolid()
+        maker.MakeThickSolidByJoin(solid, opening, -6.5, 1e-4, BRepOffset.BRepOffset_Skin, True, False, GeomAbs.GeomAbs_Arc, True)
+        assert maker.IsDone()
+        result = maker.Shape()
+        kept.append((solid, result))
+        assert BRepCheck.BRepCheck_Analyzer(result).IsValid()
+        assert abs(_volume(result)) == pytest.approx(volume, rel=1e-6)
+        assert sum(1 for _ in TopExp.TopExp_Explorer(result, TopAbs.TopAbs_FACE)) == faces
