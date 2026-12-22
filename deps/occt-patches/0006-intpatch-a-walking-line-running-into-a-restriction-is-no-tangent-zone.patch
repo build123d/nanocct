@@ -103,7 +103,7 @@ index 120e0e10..06493991 100644
 +// purpose  : Look along theArc, an isoline that lies on both surfaces, for the
 +//          point nearest to theParam where another line of the intersection
 +//          crosses it. There the derivative of theFunc across the isoline is 0.
-+//          Returns false if it does not change its sign within a tenth of the
++//          Returns false if it does not change its sign within 0.064 of the
 +//          surface's range on either side.
 +//=======================================================================
 +static bool CrossingOnIsoline(IntPatch_TheSurfFunction&             theFunc,

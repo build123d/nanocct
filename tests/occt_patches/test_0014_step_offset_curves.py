@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from nanocct import BRepAdaptor, BRepBuilderAPI, BRepGProp, BRepPrimAPI, GProp, Geom, GeomAbs, IFSelect, Interface, STEPControl, TopoDS, gp
+from nanocct import (BRepAdaptor, BRepBuilderAPI, BRepExtrema, BRepGProp, BRepPrimAPI, GProp, Geom, GeomAbs, GeomAPI, IFSelect, Interface,
+                     NCollection, STEPControl, TopoDS, gp)
 from patch_shapes import cut, edges, faces, fused, height, is_valid, line, moved, pcurve_deviation, planar_face, random_rotation
 
 Z = gp.gp_Dir(0, 0, 1)
@@ -97,6 +98,52 @@ def test_a_solid_with_an_offset_ellipse_comes_back(kind, unit, tmp_path):
         if errors != []:
             bad.append((i, errors))
     assert bad == []
+
+
+def _wavy_spline(rng: random.Random, number: int, length: float, height: float) -> Geom.Geom_BSplineCurve:
+    """Through so many points, from (0, 0) along +x; its second derivative is continuous, that of its offset is not."""
+    points = NCollection.NCollection_HArray1[gp.gp_Pnt](1, number)
+    waves, start = rng.uniform(1, 3), rng.uniform(0, 6)
+    for k in range(number):
+        t = k / (number - 1)
+        points.SetValue(k + 1, gp.gp_Pnt(length * t, height * (math.sin(2 * math.pi * waves * t + start) + rng.uniform(-.04, .04)), 0))
+    maker = GeomAPI.GeomAPI_Interpolate(points, False, 1e-7)
+    maker.Perform()
+    return maker.Curve()
+
+
+def _smallest_radius(curve: Geom.Geom_Curve) -> float:
+    first, last = curve.FirstParameter(), curve.LastParameter()
+    point, d1, d2 = gp.gp_Pnt(), gp.gp_Vec(), gp.gp_Vec()
+    largest = 0.0
+    for k in range(3001):
+        curve.D2(first + (last - first) * k / 3000, point, d1, d2)
+        largest = max(largest, d1.Crossed(d2).Magnitude() / d1.Magnitude() ** 3)
+    return 1 / largest
+
+
+@pytest.mark.parametrize("number", [5, 20, 60, 150])
+@pytest.mark.parametrize("size", [1, 60, 1000])
+def test_the_offset_of_a_spline_stays_where_it_is(number, size, unit, tmp_path):
+    """However many points the spline has. A prism with such a side; points of its edge against the shape that is read back."""
+    for i in range(3):
+        rng = random.Random(f"0014 spline {number} {size} {i}")
+        spline = _wavy_spline(rng, number, size, .03 * size)
+        offset = min(.02 * size, .8 * _smallest_radius(spline))        # a larger one than the radius would cross itself
+        curve = Geom.Geom_OffsetCurve(spline, rng.choice((-1, 1)) * rng.uniform(.3, 1) * offset, Z)
+        first, last = curve.FirstParameter(), curve.LastParameter()
+        a, b = curve.Value(first), curve.Value(last)
+        c, d = (gp.gp_Pnt(p.X(), p.Y() - .5 * size, 0) for p in (b, a))
+        side = BRepBuilderAPI.BRepBuilderAPI_MakeEdge(curve, first, last).Edge()
+        solid = BRepPrimAPI.BRepPrimAPI_MakePrism(planar_face(side, line(b, c), line(c, d), line(d, a)), gp.gp_Vec(0, 0, .1 * size)).Shape()
+        turn = random_rotation(rng)
+        turned = moved(solid, turn)
+        back = _round_trip(turned, tmp_path / f"{i}.step")
+        assert _errors(turned, back) == []
+        for k in range(41):
+            point = curve.Value(first + (last - first) * k / 40).Transformed(turn)
+            vertex = BRepBuilderAPI.BRepBuilderAPI_MakeVertex(point).Vertex()
+            assert BRepExtrema.BRepExtrema_DistShapeShape(vertex, back).Value() < 1e-6
 
 
 def test_the_offset_of_a_line_is_written_as_a_line(unit, tmp_path):

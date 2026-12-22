@@ -14,11 +14,12 @@ corners of the loft are cones, and three of the four offset cones had the pcurve
 from the rest; the hollow of the issue's own loft, with convex and concave corners, failed the same way.
 
 The patch: 1. FindPeriod tells whether it found bounds; where it found none, PutInBounds leaves the pcurve as it is.
-2. Before MakeLoops builds the loops (join by arc), the pcurves of each offset face's edges, and of their split
-pieces, are moved by whole periods into the period of the original face: the window is the original face's, mapped
-onto the offset surface by projecting its middle point, as the offset surface may be turned about its axis
-(BRepOffset::Surface). Offset faces made from an edge or a vertex (the pipes and spheres of the join by arc), seam
-edges, faces going round a whole period, and surfaces that are not periodic are left as they are.
+2. Before MakeLoops builds the loops (for every join but the complete join by intersection of a body whose faces are
+all planes), the pcurves of each offset face's edges, and of their split pieces, are moved by whole periods into the
+period of the original face: the window is the original face's, mapped onto the offset surface by projecting its
+middle point, as the offset surface may be turned about its axis (BRepOffset::Surface). Offset faces made from an
+edge or a vertex (the pipes and spheres of the join by arc), seam edges, faces going round a whole period, and
+surfaces that are not periodic are left as they are.
 
 Proof (with patch 0007): the hollow of the test's loft turned in 15 degree steps right round (24 positions), with
 corner radii 3 and 12, outward, and the issue's loft: all valid; the turned lofts and the two radii 0.031 per cent

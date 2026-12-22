@@ -12,31 +12,35 @@ no geometry and read back as an empty compound. BRepOffsetAPI_MakeOffset returns
 B-splines (lines and circles come back as lines and circles); a plate with a boss of such a profile lost 7 of its 12
 faces.
 
-The patch: an advanced face takes no offset curve as edge curve or swept curve (ISO 10303-514, advanced_face WR3
-and WR6), so the writer converts it. The offset of a line is the parallel line, exact; any other offset curve with
-a bounded range is approximated by a B-spline (GeomConvert_ApproxCurve, tolerance Precision::Confusion(), C2, at
-most 16 segments of degree 14). Both keep the parametrisation of the offset curve, which the pcurves on a swept
-surface follow. 3D curves are converted in GeomToStep_MakeCurve (edge curves, swept curves, wireframes), pcurves in
-TopoDSToStep_MakeStepFace before they are mapped to the units of the file, which maps no offset curve; a trimmed
-pcurve on an offset curve, approximated to 1e-4 by Geom2dConvert before, takes the same way. The offset of an
-unbounded curve other than a line stays "not done" as before.
+The patch: an advanced face takes no offset curve as edge curve or swept curve (ISO 10303-514, advanced_face WR3 and
+WR6), so the writer converts it. The offset of a line is the parallel line, exact; any other offset curve with a
+bounded range is approximated by a B-spline (GeomConvert_ApproxCurve, tolerance Precision::Confusion(), at most 1000
+segments of degree 14), as smooth as the offset curve is itself, but not smoother than C2: at the knots of a C2
+B-spline its offset is only C1, and a C2 approximation in 16 segments ends up to 0.1 beside it, with IsDone() true.
+The error is therefore checked; if it is above the tolerance, the curve stays "not done". Both keep the
+parametrisation of the offset curve, which the pcurves on a swept surface follow. 3D curves are converted in
+GeomToStep_MakeCurve (edge curves, swept curves, wireframes), pcurves in TopoDSToStep_MakeStepFace before they are
+mapped to the units of the file, which maps no offset curve; a trimmed pcurve on an offset curve, approximated to
+1e-4 by Geom2dConvert before, takes the same way. The offset of an unbounded curve other than a line stays "not done"
+as before.
 
 Proof: 23 shapes with offset curves (ellipse and B-spline profiles offset outwards and inwards, placed, mirrored,
 revolved, lofted, as a hole in and a boss on a plate, filleted, chamfered, a face, a wire, offsets of a full ellipse,
 of lines and of trimmed lines, trimmed offset curves and offset pcurves set on edges), each written in mm and in
 inch: before, 22 lost faces (13 of them every face) and the wire its 5 edges; with the patch all faces and edges are
-written, every shape reads back valid, every edge of the original lies within 4.05e-8 of the shape read back and the
+written, every shape reads back valid, every edge of the original lies within 4.96e-8 of the shape read back and the
 volumes agree to 3.8e-6. The files of 6 shapes without offset curves are unchanged but for the time stamp, and no
 edge of the 58 files is traversed twice in one direction. Ablation: without the 3D part 21 of the 23 shapes lose
 faces, without the 2D part 14 (the planar faces), without the line rule for 3D or 2D one each (an untrimmed line
 offset). The case's file, written with the patch, imports in OnShape, SolidWorks and FreeCAD; unpatched, OnShape and
-FreeCAD imported nothing from it.
+FreeCAD imported nothing from it. 240 offsets of B-splines through 3 to 129 points, 1 to 1000 long, a quarter of them
+with cusps: all within 1e-7, in at most 6 ms; with C2 and 16 segments 197 are more than 1e-6 off.
 
 diff --git a/src/DataExchange/TKDESTEP/GeomToStep/GeomToStep_MakeCurve.cxx b/src/DataExchange/TKDESTEP/GeomToStep/GeomToStep_MakeCurve.cxx
-index 5e77a486..3e9ab84c 100644
+index 5e77a486..9e48938d 100644
 --- a/src/DataExchange/TKDESTEP/GeomToStep/GeomToStep_MakeCurve.cxx
 +++ b/src/DataExchange/TKDESTEP/GeomToStep/GeomToStep_MakeCurve.cxx
-@@ -43,6 +43,57 @@
+@@ -43,6 +43,64 @@
  #include <StepGeom_Curve.hxx>
  #include <StepGeom_Line.hxx>
  #include <Geom2d_TrimmedCurve.hxx>
@@ -52,7 +56,8 @@ index 5e77a486..3e9ab84c 100644
 +//! An advanced face takes no offset curve as edge curve or swept curve (ISO 10303-514,
 +//! advanced_face WR3, WR6). The offset of a line is the parallel line, any other offset curve
 +//! is approximated by a B-spline; both keep the parametrisation of the offset curve, which the
-+//! pcurves on a swept surface follow. Null if the curve has no bounded range to approximate.
++//! pcurves on a swept surface follow. Null if the curve has no bounded range to approximate, or if
++//! the B-spline does not come within Precision::Confusion().
 +//! @param[in] theCurve an offset curve, or a trimmed curve whose basis is one
 +occ::handle<Geom_Curve> offsetCurveForStep(const occ::handle<Geom_Curve>& theCurve)
 +{
@@ -83,8 +88,14 @@ index 5e77a486..3e9ab84c 100644
 +  {
 +    return occ::handle<Geom_Curve>();
 +  }
-+  GeomConvert_ApproxCurve anApprox(theCurve, Precision::Confusion(), GeomAbs_C2, 16, 14);
-+  if (!anApprox.HasResult())
++  // Not smoother than the offset curve is itself, which at the knots of its basis curve has one
++  // derivative less than that: a smoother B-spline does not come within the tolerance
++  const GeomAbs_Shape aShape = theCurve->Continuity();
++  const GeomAbs_Shape anOrder =
++    (aShape >= GeomAbs_C2) ? GeomAbs_C2 : ((aShape >= GeomAbs_C1) ? GeomAbs_C1 : GeomAbs_C0);
++  GeomConvert_ApproxCurve anApprox(theCurve, Precision::Confusion(), anOrder, 1000, 14);
++  // IsDone() is true as well where the tolerance is missed
++  if (!anApprox.HasResult() || anApprox.MaxError() > Precision::Confusion())
 +  {
 +    return occ::handle<Geom_Curve>();
 +  }
@@ -94,7 +105,7 @@ index 5e77a486..3e9ab84c 100644
  
  //=============================================================================
  // Creation d' une Curve de prostep a partir d' une Curve de Geom
-@@ -68,7 +119,16 @@ GeomToStep_MakeCurve::GeomToStep_MakeCurve(const occ::handle<Geom_Curve>& C,
+@@ -68,7 +126,16 @@ GeomToStep_MakeCurve::GeomToStep_MakeCurve(const occ::handle<Geom_Curve>& C,
      occ::handle<Geom_TrimmedCurve> T = occ::down_cast<Geom_TrimmedCurve>(C);
      occ::handle<Geom_Curve>        B = T->BasisCurve();
      //    TANT PIS, on passe la courbe de base ...
@@ -112,7 +123,7 @@ index 5e77a486..3e9ab84c 100644
      {
        occ::handle<Geom_BSplineCurve> BS = occ::down_cast<Geom_BSplineCurve>(B->Copy());
        BS->Segment(T->FirstParameter(), T->LastParameter());
-@@ -97,6 +157,17 @@ GeomToStep_MakeCurve::GeomToStep_MakeCurve(const occ::handle<Geom_Curve>& C,
+@@ -97,6 +164,17 @@ GeomToStep_MakeCurve::GeomToStep_MakeCurve(const occ::handle<Geom_Curve>& C,
      GeomToStep_MakeBoundedCurve    MkBoundedC(L, theLocalFactors);
      theCurve = MkBoundedC.Value();
    }
@@ -131,9 +142,10 @@ index 5e77a486..3e9ab84c 100644
    {
      done = false;
 diff --git a/src/DataExchange/TKDESTEP/TopoDSToStep/TopoDSToStep_MakeStepFace.cxx b/src/DataExchange/TKDESTEP/TopoDSToStep/TopoDSToStep_MakeStepFace.cxx
+index e69c5526..7ed97648 100644
 --- a/src/DataExchange/TKDESTEP/TopoDSToStep/TopoDSToStep_MakeStepFace.cxx
 +++ b/src/DataExchange/TKDESTEP/TopoDSToStep/TopoDSToStep_MakeStepFace.cxx
-@@ -74,6 +74,57 @@
+@@ -74,6 +74,64 @@
  #include <TransferBRep.hxx>
  #include <TransferBRep_ShapeMapper.hxx>
  #include <GeomConvert_Units.hxx>
@@ -149,7 +161,8 @@ diff --git a/src/DataExchange/TKDESTEP/TopoDSToStep/TopoDSToStep_MakeStepFace.cx
 +//! GeomToStep_MakeCurve writes a 3D offset curve: the offset of a line is the parallel line, any
 +//! other offset curve is approximated by a B-spline, both with the parametrisation of the offset
 +//! curve. Done before the pcurve is mapped to the units of the file, which maps no offset curve.
-+//! Null if the pcurve is no such curve, or has no bounded range to approximate.
++//! Null if the pcurve is no such curve, has no bounded range to approximate, or if the B-spline does
++//! not come within Precision::Confusion().
 +occ::handle<Geom2d_Curve> offsetPCurveForStep(const occ::handle<Geom2d_Curve>& theCurve)
 +{
 +  occ::handle<Geom2d_Curve> aCurve = theCurve;
@@ -180,8 +193,14 @@ diff --git a/src/DataExchange/TKDESTEP/TopoDSToStep/TopoDSToStep_MakeStepFace.cx
 +  {
 +    return occ::handle<Geom2d_Curve>();
 +  }
-+  Geom2dConvert_ApproxCurve anApprox(theCurve, Precision::Confusion(), GeomAbs_C2, 16, 14);
-+  if (!anApprox.HasResult())
++  // Not smoother than the offset curve is itself, which at the knots of its basis curve has one
++  // derivative less than that: a smoother B-spline does not come within the tolerance
++  const GeomAbs_Shape aShape = theCurve->Continuity();
++  const GeomAbs_Shape anOrder =
++    (aShape >= GeomAbs_C2) ? GeomAbs_C2 : ((aShape >= GeomAbs_C1) ? GeomAbs_C1 : GeomAbs_C0);
++  Geom2dConvert_ApproxCurve anApprox(theCurve, Precision::Confusion(), anOrder, 1000, 14);
++  // IsDone() is true as well where the tolerance is missed
++  if (!anApprox.HasResult() || anApprox.MaxError() > Precision::Confusion())
 +  {
 +    return occ::handle<Geom2d_Curve>();
 +  }
@@ -191,7 +210,7 @@ diff --git a/src/DataExchange/TKDESTEP/TopoDSToStep/TopoDSToStep_MakeStepFace.cx
  
  // Processing of non-manifold topology (ssv; 10.11.2010)
  
-@@ -383,9 +434,14 @@
+@@ -383,8 +441,13 @@ void TopoDSToStep_MakeStepFace::Init(const TopoDS_Face&
              }
            }
  
@@ -199,12 +218,11 @@ diff --git a/src/DataExchange/TKDESTEP/TopoDSToStep/TopoDSToStep_MakeStepFace.cx
 -              || (C2d->IsKind(STANDARD_TYPE(Geom2d_BezierCurve))))
 +          const occ::handle<Geom2d_Curve> anOffsetPCurve = offsetPCurveForStep(C2d);
 +          if (!anOffsetPCurve.IsNull())
-           {
++          {
 +            C2d = anOffsetPCurve;
 +          }
 +          else if ((C2d->IsKind(STANDARD_TYPE(Geom2d_TrimmedCurve)))
 +                   || (C2d->IsKind(STANDARD_TYPE(Geom2d_BezierCurve))))
-+          {
+           {
              C2d = Geom2dConvert::CurveToBSplineCurve(C2d);
            }
- 

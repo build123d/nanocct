@@ -19,9 +19,9 @@ before, still reaches the end of the curve: it is put back there.
 
 Proof (0022 to 0025 together, on top of the patches before): fuses of two pipes whose bases touch from inside, swept
 and lofted, random radii, bends and heights, made and fused as build123d does, the seams at 0 and 180 degrees and at
-random, both orders, with and without a fuzzy value, against volumes computed without OCCT, 576 fuses: 47 are wrong
-with unpatched OCCT, 11 with 0001 to 0021, 2 with all patches; most of the wrong ones lose a part and are valid.
-Without 0024 4 of 336 fuses more are wrong. The pipes of build123d #1390, lofted, with a fuzzy value of 1e-6, are
+random, both orders, with and without a fuzzy value, against volumes computed without OCCT, 1120 fuses: 140 are wrong
+with unpatched OCCT, 5 with all patches; most of the wrong ones lose a part and are valid. Of the 1344 fuses described
+in 0003 12 are wrong without 0024 and 4 with it. The pipes of build123d #1390, lofted, with a fuzzy value of 1e-6, are
 right in all 16 positions of the seams and in both orders. Unchanged: the fuse, the cut and the common of 897 random
 pairs of cones, cylinders, spheres and tori as B-splines, half of them with bases that touch, a quarter with tangent
 spheres.

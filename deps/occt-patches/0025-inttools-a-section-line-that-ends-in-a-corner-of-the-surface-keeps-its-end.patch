@@ -12,7 +12,7 @@ The patch: a corner is kept under the same conditions. On the other side of the 
 the line (at a pole, for example, where any U is the same point), the end is computed as before.
 
 Proof: the fuse of these pipes lost a part, and is right in each of 8 cases of seams and order. Where 0024 closes the
-gap instead, the vertex there gets a tolerance of 0.0004 to 0.001; with this patch it is 0.00003 to 0.00007. See 0024
+gap instead, the vertex there gets a tolerance of 0.0004 to 0.001; with this patch it is 0.00003 to 0.0001. See 0024
 for the other pipes and for what is unchanged.
 
 diff --git a/src/ModelingAlgorithms/TKBO/IntTools/IntTools_WLineTool.cxx b/src/ModelingAlgorithms/TKBO/IntTools/IntTools_WLineTool.cxx
