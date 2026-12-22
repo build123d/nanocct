@@ -269,10 +269,11 @@ jobs:
       - name: make test
         run: make ${{ matrix.make_flags }} test
 
-      # the same cp312-abi3 wheel again on the oldest Python it supports (Pyodide 314.0.8 runs Python 3.14 only)
+      # the same cp312-abi3 wheel again on the oldest Python it supports (Pyodide 314.0.8 runs Python 3.14 only), without
+      # the tests of the OCCT patches: they test OCCT, which does not depend on the Python version
       - name: make test (Python 3.12)
         if: matrix.platform != 'pyemscripten-wasm32'
-        run: make test PY_VERSION=3.12
+        run: make test PY_VERSION=3.12 OCCT_PATCH_TESTS=off
 
       # The third-party suites of nanocct-tests (OCCT's GTests in Python, build123d's main) against the wheel
       # just built: it goes into their wheels/ (else PyPI's release would be tested). nanocct-tests at the head of its
@@ -309,8 +310,10 @@ jobs:
 
       # ---- the wheel -----------------------------------------------------------------------------------------------
       # Every run, release or dev, uploads its tested wheel as an artifact of the run, to download and test before a
-      # release (gh run download <run-id> [-n <wheel file name>]). archive: false uploads the one file as it is, not
-      # zipped, under its own name -- so the step first names that one file.
+      # release. archive: false uploads the one file as it is, not zipped, under its own name -- so the step first names
+      # that one file. `gh run download` would unpack the wheel, which is a zip file; this saves it as it is, with the id
+      # from `gh api repos/build123d/nanocct/actions/runs/<run-id>/artifacts`:
+      #     gh api repos/build123d/nanocct/actions/artifacts/<id>/zip > <wheel file name>
       - name: Wheel to upload
         id: wheel
         run: |

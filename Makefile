@@ -480,12 +480,27 @@ endif
 # Execute test
 # = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = =
 
-# The tests that start a child interpreter per test and check its output themselves (lifetime, memory audit, leak
-# growth): every platform runs them in parallel with pytest-xdist, and the rest of the suite serially in one pytest.
-# Their workers never import nanocct (the children do), so the leak check at interpreter exit loses nothing.
+# Two kinds of tests run in parallel with pytest-xdist, the rest of the suite serially in one pytest:
+# - those that start a child interpreter per test and check its output themselves (lifetime, memory audit, leak growth);
+# - those of nanocct's OCCT patches (tests/occt_patches), which take several times as long as all others together.
+#   PyEmscripten runs them serially: its parallel part runs on the host, which cannot import the WebAssembly modules.
+# The leak check at interpreter exit covers the workers too: their stderr is that of the pytest that starts them.
+# OCCT_PATCH_TESTS=off leaves the tests of the patches out. They test OCCT's geometry, compiled into the one abi3 wheel,
+# so a second run with another Python (CI) repeats the first.
+OCCT_PATCH_TESTS   ?= on
+ifeq (,$(filter on off,$(OCCT_PATCH_TESTS)))
+$(error OCCT_PATCH_TESTS must be on or off, not '$(OCCT_PATCH_TESTS)')
+endif
+PATCH_TESTS        := tests/occt_patches
 PARALLEL_TESTS     := tests/test_lifetime.py tests/test_memory_audit.py tests/test_leaks.py
-SERIAL_TEST_ARGS   := tests -rs -p no:cacheprovider $(addprefix --ignore=,$(PARALLEL_TESTS))
-PARALLEL_TEST_ARGS := -rs -p no:cacheprovider -n auto $(PARALLEL_TESTS)
+SKIPPED_TESTS      :=
+ifeq ($(OCCT_PATCH_TESTS),off)
+SKIPPED_TESTS      += $(PATCH_TESTS)
+else ifneq ($(PLATFORM),wasm)
+PARALLEL_TESTS     += $(PATCH_TESTS)
+endif
+SERIAL_TEST_ARGS   := tests -rs -p no:cacheprovider $(addprefix --ignore=,$(PARALLEL_TESTS) $(SKIPPED_TESTS))
+PARALLEL_TEST_ARGS := -rs -p no:cacheprovider -n auto --dist worksteal $(PARALLEL_TESTS)
 
 test:
 	@# The suite runs against what ships: the repaired wheel from `make delocate`, installed into a venv of its own with
