@@ -3,6 +3,8 @@
 OCCT joins pieces of edges between the same vertices. The loop in which two touching pipes intersect was joined with the base circle, which
 runs along it for a thousandth of a millimetre, and a vertex got a tolerance of 40; the lowest pieces of the two seams, which do lie on each
 other, were not joined, and the solid stayed open."""
+import random
+
 import pytest
 
 from nanocct import BRepAlgoAPI
@@ -35,3 +37,15 @@ def test_the_vertices_of_a_joined_edge_are_known():
     small, large = Pipe(-24.1, 12.9, -28, 107.8), Pipe(0, 37, 87.2, 107.8)
     fused = boolean(BRepAlgoAPI.BRepAlgoAPI_Fuse(), small.solid("lofted", 1.1010258700413678), large.solid("lofted", 31.291341038295883), 0.0)
     assert precise_volume(fused) == pytest.approx(small.volume() + large.volume() - shared_volume(small, large), rel=1e-4)
+
+
+def test_the_lowest_pieces_of_the_seams_are_one_edge_whichever_the_section_curve_took():
+    """A section curve that runs along both pieces is replaced by one of them; which one a side face then takes on either side of its seam
+    depends on the last digits of the pipes. Changed by less than 1e-8, about a third of these fuses lost a pipe."""
+    random_source = random.Random("patch 0026")
+    wrong = []
+    for _ in range(8):
+        inner, outer = 12 + random_source.uniform(-1e-8, 1e-8), 19 + random_source.uniform(-1e-8, 1e-8)
+        for fuzzy in (0.0, 1e-6):
+            wrong += sized_pipes_errors(inner, outer, [(180, 180)], fuzzy)
+    assert wrong == []

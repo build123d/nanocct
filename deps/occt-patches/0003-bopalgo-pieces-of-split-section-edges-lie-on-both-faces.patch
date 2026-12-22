@@ -27,7 +27,7 @@ BOPDS_DS::IsValidShrunkData then read the original edge of the pave block, which
 
 Proof: 1344 fuses of lofted pipes, radii 7 to 15 and 11 to 26 and 60 pairs with one decimal, the other sizes as in
 the issue or within 20 per cent of them, 4 positions of the seams, both orders, against volumes computed without
-OCCT: 5 are wrong with all patches, 29 without this one, 17 if the pieces are left out without uniting their
+OCCT: 4 are wrong with all patches, 28 without this one, 16 if the pieces are left out without uniting their
 vertices.
 
 diff --git a/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx b/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx

@@ -15,7 +15,9 @@ the two pipes, between the touching point and the point where the loop crosses t
 on each other but stayed two edges; a side face took one of them on one side of its seam and the other one on the
 other side, the shell was open, and a solid was missing without a warning. Where the pieces of existing edges are
 collected (UpdateFaceInfo), those that lie on each other are now joined (new functions IsSamePiece and
-JoinSamePieces); the code there that makes common blocks of pieces with the same edge does the rest.
+JoinSamePieces); the code there that makes common blocks of pieces with the same edge does the rest. A section curve
+that runs along two such pieces is replaced by one of them only, and only this one is collected; the other one is
+looked for among the edges on and in the faces, between the same two vertices.
 
 (3) UpdateExistingPaveBlocks carries a piece of one edge of a common block over to the other edges, and finds the
 parameters by the vertices. A closed edge has its vertex at both ends, and the first one was taken: a tiny piece at
@@ -30,8 +32,10 @@ of 35. The ends count as well.
 those that are not there yet, and CheckSelfInterference then read a shape with the index -1: a segmentation fault,
 with unpatched OCCT as well (lofted pipes, radii 12.9 and 37, seams turned by 1.1 and 31.3 degrees). They are added.
 
-Proof: of the 1344 fuses described in 0003, 5 are wrong with all patches; without (1) 7 and 7 more are invalid,
-without (2) 14, without (3) 7, without (4) 6.
+Proof: of the 1344 fuses described in 0003, 4 are wrong with all patches; without (1) 6, and 7 instead of 4 are
+invalid, without (2) 14, without (3) 6, without (4) 5. Pipes with the radii 12 and 19, each changed by less than
+1e-8: 30 of 96 fuses lose a pipe if (2) joins only the pieces that replace a section curve, none with the search in
+the faces.
 
 diff --git a/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_3.cxx b/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_3.cxx
 index 43ce5daf..2285e4cd 100644
@@ -59,7 +63,7 @@ index 43ce5daf..2285e4cd 100644
      const int                    nE2   = aPB[1]->OriginalEdge();
  
 diff --git a/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx b/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx
-index cf4b7952..a78b3794 100644
+index cf4b7952..3ec3fe28 100644
 --- a/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx
 +++ b/src/ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_PaveFiller_6.cxx
 @@ -29,6 +29,7 @@
@@ -109,7 +113,7 @@ index cf4b7952..a78b3794 100644
                //
                (*pPBC)->SetPave1(aPaveR1);
                (*pPBC)->SetPave2(aPaveR2);
-@@ -1788,6 +1803,119 @@ void BOPAlgo_PaveFiller::PostTreatFF(
+@@ -1788,6 +1803,169 @@ void BOPAlgo_PaveFiller::PostTreatFF(
  
  //=================================================================================================
  
@@ -143,14 +147,35 @@ index cf4b7952..a78b3794 100644
 +
 +//=================================================================================================
 +
++// The vertices of a piece after the post treatment
++static BOPDS_Pair NewVertices(const occ::handle<BOPDS_PaveBlock>& thePB,
++                              const NCollection_DataMap<int, int>& theDMV)
++{
++  int nV[2];
++  thePB->Indices(nV[0], nV[1]);
++  for (int i = 0; i < 2; ++i)
++  {
++    const int* pSD = theDMV.Seek(nV[i]);
++    if (pSD != nullptr)
++    {
++      nV[i] = *pSD;
++    }
++  }
++  return BOPDS_Pair(nV[0], nV[1]);
++}
++
++//=================================================================================================
++
 +// The existing edges were compared with each other before the section edges cut them
 +// (ForceInterfEE). Pieces of two of them between the same vertices may lie on each other, such as
 +// the lowest pieces of the seams of two pipes that touch: they become one edge, by joining their
-+// lists in theEdgeLPB, of which the caller makes a common block.
++// lists in theEdgeLPB, of which the caller makes a common block. A section curve that runs along
++// both is replaced by one of them only (theDME); the other one is found in the faces theMF.
 +static void JoinSamePieces(
 +  const NCollection_DataMap<occ::handle<BOPDS_PaveBlock>,
 +                            NCollection_List<occ::handle<BOPDS_PaveBlock>>>&          theDME,
 +  const NCollection_DataMap<int, int>&                                      theDMV,
++  const NCollection_Map<int>&                                               theMF,
 +  const BOPDS_PDS&                                                          theDS,
 +  const double                                                              theFuzz,
 +  NCollection_DataMap<int, NCollection_List<occ::handle<BOPDS_PaveBlock>>>& theEdgeLPB)
@@ -165,22 +190,14 @@ index cf4b7952..a78b3794 100644
 +    NCollection_List<occ::handle<BOPDS_PaveBlock>>::Iterator aItPB(aItE.Value());
 +    for (; aItPB.More(); aItPB.Next())
 +    {
-+      const int nE = aItPB.Value()->Edge();
-+      int       nV[2];
-+      aItPB.Value()->Indices(nV[0], nV[1]);
-+      for (int i = 0; i < 2; ++i)
-+      {
-+        const int* pSD = theDMV.Seek(nV[i]);
-+        if (pSD != nullptr)
-+        {
-+          nV[i] = *pSD;
-+        }
-+      }
-+      if (nV[0] == nV[1] || !theEdgeLPB.IsBound(nE))
++      const int        nE    = aItPB.Value()->Edge();
++      const BOPDS_Pair aPair = NewVertices(aItPB.Value(), theDMV);
++      int              nV1, nV2;
++      aPair.Indices(nV1, nV2);
++      if (nV1 == nV2 || !theEdgeLPB.IsBound(nE))
 +      {
 +        continue;
 +      }
-+      const BOPDS_Pair       aPair(nV[0], nV[1]);
 +      NCollection_List<int>* pLE = aPairs.ChangeSeek(aPair);
 +      if (pLE == nullptr)
 +      {
@@ -222,6 +239,43 @@ index cf4b7952..a78b3794 100644
 +      }
 +    }
 +  }
++  //
++  if (aPairs.IsEmpty())
++  {
++    return;
++  }
++  for (NCollection_Map<int>::Iterator aItF(theMF); aItF.More(); aItF.Next())
++  {
++    const BOPDS_FaceInfo& aFI = theDS->FaceInfo(aItF.Value());
++
++    const NCollection_IndexedMap<occ::handle<BOPDS_PaveBlock>>* pMPB[] = {&aFI.PaveBlocksOn(),
++                                                                          &aFI.PaveBlocksIn()};
++    for (int i = 0; i < 2; ++i)
++    {
++      for (int j = 1; j <= pMPB[i]->Extent(); ++j)
++      {
++        const occ::handle<BOPDS_PaveBlock>& aPB2 = (*pMPB[i])(j);
++        const NCollection_List<int>*        pLE  = aPairs.Seek(NewVertices(aPB2, theDMV));
++        // Joined already, or itself a piece that replaces a section curve
++        if (pLE == nullptr || theDME.IsBound(aPB2) || theEdgeLPB.IsBound(aPB2->Edge()))
++        {
++          continue;
++        }
++        for (NCollection_List<int>::Iterator aItE(*pLE); aItE.More(); aItE.Next())
++        {
++          const int                                       nE1  = aItE.Value();
++          NCollection_List<occ::handle<BOPDS_PaveBlock>>& aLPB = theEdgeLPB.ChangeFind(nE1);
++          if (aLPB.First()->OriginalEdge() != aPB2->OriginalEdge()
++              && IsSamePiece(aLPB.First(), aPB2, theDS, theFuzz))
++          {
++            aPB2->SetEdge(nE1);
++            aLPB.Append(aPB2);
++            break;
++          }
++        }
++      }
++    }
++  }
 +}
 +
 +//=================================================================================================
@@ -229,16 +283,16 @@ index cf4b7952..a78b3794 100644
  void BOPAlgo_PaveFiller::UpdateFaceInfo(
    NCollection_DataMap<occ::handle<BOPDS_PaveBlock>, NCollection_List<occ::handle<BOPDS_PaveBlock>>>&
                                                   theDME,
-@@ -1882,6 +2010,8 @@ void BOPAlgo_PaveFiller::UpdateFaceInfo(
+@@ -1882,6 +2060,8 @@ void BOPAlgo_PaveFiller::UpdateFaceInfo(
      aMF.Add(nF2);
    }
  
-+  JoinSamePieces(theDME, theDMV, myDS, myFuzzyValue, anEdgeLPB);
++  JoinSamePieces(theDME, theDMV, aMF, myDS, myFuzzyValue, anEdgeLPB);
 +
    bool bNewCB = false;
    {
      // Unify pave blocks of the existing edges united on the post-treat stage
-@@ -3603,6 +3733,24 @@ void BOPAlgo_PaveFiller::UpdateExistingPaveBlocks(
+@@ -3603,6 +3783,24 @@ void BOPAlgo_PaveFiller::UpdateExistingPaveBlocks(
                }
              }
            }

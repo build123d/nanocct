@@ -22,7 +22,7 @@ before. As before, SeekPointOnBoundary computes the point on the boundary, and t
 surfaces. (2) An end that lies on a boundary is the end of the line and stays where it is.
 
 Proof: (1) of 1338 fuses of random swept pipes 6 more lose a part without this rule and 0025, all reported as valid.
-(2) Of the 1344 fuses of lofted pipes described in 0003, 47 are wrong without this rule and 5 with it.
+(2) Of the 1344 fuses of lofted pipes described in 0003, 42 are wrong without this rule and 4 with it.
 
 diff --git a/src/ModelingAlgorithms/TKGeomAlgo/IntWalk/IntWalk_PWalking.cxx b/src/ModelingAlgorithms/TKGeomAlgo/IntWalk/IntWalk_PWalking.cxx
 index eef4634d..a170be32 100644
