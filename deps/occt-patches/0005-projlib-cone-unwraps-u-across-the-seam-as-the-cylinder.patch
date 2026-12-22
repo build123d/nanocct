@@ -3,7 +3,7 @@ SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 
 ProjLib_ComputeApprox.cxx, Function_SetUVBounds: to project a curve onto a cone it samples the curve and unwraps the
 u parameter across the seam, and the approximation maps u into the window that the extremes of the unwrapped values
-give. Two defects of the cone's unwrapping put that window across the curve, so that the pcurve jumps a period and is
+give. Three defects of the cone's unwrapping put that window across the curve, so that the pcurve jumps a period and is
 far from the edge; a boolean then raises the edge's tolerance to about the cone's diameter and silently does nothing.
 
 1. Where the seam is crossed, u has the old shift added, the shift changes, and it is added again: right on the first
@@ -11,23 +11,45 @@ far from the edge; a boolean then raises the edge's tolerance to about the cone'
    same function takes the old shift out first; the cone now does the same.
 2. Where the seam lies in the curve's first step, the start is taken on the seam's other side (u 2*pi or 0), but the
    extremes keep the start's first value; they now move with it.
+3. Of a closed curve it looked at every second sample only, and left out the last ones. A curve that goes right round
+   the cone fills the whole window of 2*pi: without its last samples the window lies beside it, and a piece of the
+   pcurve jumps a period. Now every sample and the end are looked at, as for the cylinder.
 
 The case: faces on a cone with a closed edge across the seam, the edge's curve not a conic (build123d #1597): the
 piece of the cone inside a cylinder standing on its seam. big - small cut nothing (area 28.4665 for 15.8627) and left
 the smaller face's edge with a tolerance of 19.6. A closed curve on a cone across the seam, projected with
 GeomProjLib::Curve2d from 8 start points round it: 3 of 8 wrong by 3.85 to 8.51.
 
-The patch: the two changes above, nothing else; the conics, and every curve whose samples do not cross the seam, are
-unwrapped as before.
+The patch: the three changes above, nothing else; the conics, and every open curve whose samples do not cross the
+seam, are unwrapped as before.
 
 Proof: the 8 start points all within 1e-5 (as clear of the seam); the cut gives 15.8627 and leaves the edge's
-tolerance at 7.8e-7.
+tolerance at 7.8e-7. Wavy closed curves once round a cone, with 1 or up to 9 waves, starting anywhere, on the seam or
+with uneven points, 140 of each: 30, 43, 0 and 46 are projected wrong with unpatched OCCT, 11, 20, 15 and 31 with the
+first two changes and patch 0007, none with all three.
 
 diff --git a/src/ModelingData/TKGeomBase/ProjLib/ProjLib_ComputeApprox.cxx b/src/ModelingData/TKGeomBase/ProjLib/ProjLib_ComputeApprox.cxx
-index 543edac0..19685d45 100644
+index 543edac0..4a80c0e9 100644
 --- a/src/ModelingData/TKGeomBase/ProjLib/ProjLib_ComputeApprox.cxx
 +++ b/src/ModelingData/TKGeomBase/ProjLib/ProjLib_ComputeApprox.cxx
-@@ -377,6 +377,9 @@ static void Function_SetUVBounds(double&                               myU1,
+@@ -353,12 +353,11 @@ static void Function_SetUVBounds(double&                               myU1,
+           //
+           bool isclandper = (!(myCurve->IsClosed()) && !(myCurve->IsPeriodic()));
+           bool isFirst    = true;
+-          for (double par = W1 + Step; par <= W2; par += Step)
++          // Every step and the end are looked at, of a closed curve as well: one that goes right
++          // round the cone fills the whole window, and without its last points the window is off
++          const double plim = isclandper ? W2 : W2 + .1 * Step;
++          for (double par = W1 + Step; par <= plim; par += Step)
+           {
+-            if (!isclandper)
+-            {
+-              par += Step;
+-            }
+             P = myCurve->Value(par);
+             ElSLib::Parameters(Cone, P, U, V);
+             U += Delta;
+@@ -377,6 +376,9 @@ static void Function_SetUVBounds(double&                               myU1,
                  if (isFirst)
                  {
                    U1 = 2 * M_PI;
@@ -37,7 +59,7 @@ index 543edac0..19685d45 100644
                  }
                  else if (par + Step >= W2)
                  {
-@@ -384,6 +387,8 @@ static void Function_SetUVBounds(double&                               myU1,
+@@ -384,6 +386,8 @@ static void Function_SetUVBounds(double&                               myU1,
                  }
                  else
                  {
@@ -46,7 +68,7 @@ index 543edac0..19685d45 100644
                    Delta -= 2 * M_PI;
                  }
                }
-@@ -404,6 +409,9 @@ static void Function_SetUVBounds(double&                               myU1,
+@@ -404,6 +408,9 @@ static void Function_SetUVBounds(double&                               myU1,
                  if (isFirst)
                  {
                    U1 = 0.0;
@@ -56,7 +78,7 @@ index 543edac0..19685d45 100644
                  }
                  else if (par + Step >= W2)
                  {
-@@ -411,6 +419,8 @@ static void Function_SetUVBounds(double&                               myU1,
+@@ -411,6 +418,8 @@ static void Function_SetUVBounds(double&                               myU1,
                  }
                  else
                  {
@@ -65,3 +87,12 @@ index 543edac0..19685d45 100644
                    Delta += 2 * M_PI;
                  }
                }
+@@ -430,7 +439,7 @@ static void Function_SetUVBounds(double&                               myU1,
+             }
+             U1      = U;
+             isFirst = false;
+-          } // for(double par = W1 + Step; par <= W2; par += Step)
++          } // for(double par = W1 + Step; par <= plim; par += Step)
+ 
+           if (std::abs(pmin - W1) > Precision::PConfusion()
+               && std::abs(pmin - W2) > Precision::PConfusion())
