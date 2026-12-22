@@ -19,23 +19,262 @@ its next point); if it passes the point's projection on the restriction line wit
 the line runs into the restriction line there and does not coincide with it. Points on the restriction line, and
 lines that do not run straight to it, are tested as before.
 
+The line has to end on the restriction line as well. Where the two cross, all derivatives of the function that the
+walking follows are 0: the steps get ever shorter, and the walking stops beside the boundary isoline (0.000004 to
+0.00007 in a body of 100, for a tolerance of 0.000005) or turns and goes on along it. The boolean then does not see
+that the line reaches the edge, the edge is not split there, the line ends inside the face, and the cut does nothing.
+Whether this happens depends on the edge and on how the body lies in space; a line that starts on the isoline is
+right.
+
+The patch: after the walking, an end without a start point that lies within a ten-thousandth of the surface's range
+of a boundary segment of the intersection, if this is an isoline, is put into the crossing (new functions
+EndOnSegments and CrossingOnIsoline). Along the isoline the crossing is where the derivative of the function across
+it is 0; it is looked for from the last point of the line that is farther away than a thousandth of the range, and
+the points nearer than that are left out.
+
 Proof: the section of the plane through the edge has the ruling and the edge split where they meet (3 edges, before
 1); the plane through two interior rulings gives the same 4 edges as before; the cut of build123d's test removes
-18310.5, and cut plus common give the uncut solid to 0.001.
+18310.5, and cut plus common give the uncut solid to 0.001. Random bodies in random positions against their exact
+volumes: a ruled top cut by a plane through one of its 4 edges, 160 bodies: all wrong without the patch, 30 with
+IsCoincide alone, none with both. 360 more, a ruled top, a top that meets the plane in the edge and a curve, and a
+top with an edge on a cylinder that cuts it, 120 each: 120, 20 and 7 are wrong without the patch, 26, 20 and 7 with
+IsCoincide alone, none with both.
 
 diff --git a/src/ModelingAlgorithms/TKGeomAlgo/IntPatch/IntPatch_ImpPrmIntersection.cxx b/src/ModelingAlgorithms/TKGeomAlgo/IntPatch/IntPatch_ImpPrmIntersection.cxx
-index 120e0e10..28d353e2 100644
+index 120e0e10..06493991 100644
 --- a/src/ModelingAlgorithms/TKGeomAlgo/IntPatch/IntPatch_ImpPrmIntersection.cxx
 +++ b/src/ModelingAlgorithms/TKGeomAlgo/IntPatch/IntPatch_ImpPrmIntersection.cxx
-@@ -20,6 +20,7 @@
+@@ -20,6 +20,9 @@
  #include <Adaptor3d_TopolTool.hxx>
  #include <ElCLib.hxx>
  #include <ElSLib.hxx>
++#include <gp_Lin2d.hxx>
++#include <algorithm>
 +#include <gp_Vec2d.hxx>
  #include <IntPatch_ArcFunction.hxx>
  #include <IntPatch_RLine.hxx>
  #include <IntPatch_RstInt.hxx>
-@@ -3866,6 +3867,32 @@ bool IsCoincide(IntPatch_TheSurfFunction&              theFunc,
+@@ -28,6 +31,7 @@
+ #include <IntPatch_TheSurfFunction.hxx>
+ #include <IntPatch_WLine.hxx>
+ #include <IntSurf.hxx>
++#include <IntSurf_LineOn2S.hxx>
+ #include <IntSurf_Quadric.hxx>
+ #include <IntSurf_QuadricTool.hxx>
+ #include <IntSurf_PathPoint.hxx>
+@@ -70,6 +74,15 @@ static void Recadre(const bool,
+                     double                                              U2,
+                     double                                              V2);
+ 
++static void EndOnSegments(const occ::handle<IntSurf_LineOn2S>&  theLine,
++                          const IntPatch_TheSOnBounds&          theBounds,
++                          IntPatch_TheSurfFunction&             theFunc,
++                          const IntSurf_Quadric&                theQuad,
++                          const occ::handle<Adaptor3d_Surface>& thePSurf,
++                          const bool                            isPSurfFirst,
++                          const bool                            isFreeStart,
++                          const bool                            isFreeEnd);
++
+ static bool IsCoincide(IntPatch_TheSurfFunction&              theFunc,
+                        const occ::handle<IntPatch_PointLine>& theLine,
+                        const occ::handle<Adaptor2d_Curve2d>&  theArc,
+@@ -872,6 +885,15 @@ void IntPatch_ImpPrmIntersection::Perform(const occ::handle<Adaptor3d_Surface>&
+       const occ::handle<IntPatch_TheIWLineOfTheIWalking>& iwline = iwalk.Value(j);
+       const occ::handle<IntSurf_LineOn2S>&                thelin = iwline->Line();
+ 
++      EndOnSegments(thelin,
++                    solrst,
++                    Func,
++                    Quad,
++                    reversed ? Surf1 : Surf2,
++                    reversed,
++                    !iwline->HasFirstPoint(),
++                    !iwline->HasLastPoint());
++
+       Nbpts = thelin->NbPoints();
+       if (Nbpts >= 2)
+       {
+@@ -3752,6 +3774,179 @@ static bool CheckSegmSegm(const double theRefParF,
+   return true;
+ }
+ 
++//=======================================================================
++// function : CrossingOnIsoline
++// purpose  : Look along theArc, an isoline that lies on both surfaces, for the
++//          point nearest to theParam where another line of the intersection
++//          crosses it. There the derivative of theFunc across the isoline is 0.
++//          Returns false if it does not change its sign within a tenth of the
++//          surface's range on either side.
++//=======================================================================
++static bool CrossingOnIsoline(IntPatch_TheSurfFunction&             theFunc,
++                              const occ::handle<Adaptor2d_Curve2d>& theArc,
++                              const int                             theAcross, // 1: U, 2: V
++                              const double                          theRange,
++                              double&                               theParam)
++{
++  const gp_Lin2d aLin = theArc->Line();
++  math_Vector    aX(1, 2), aF(1, 1);
++  math_Matrix    aD(1, 1, 1, 2);
++  const auto     aSlope = [&](const double theT) {
++    const gp_Pnt2d aP = ElCLib::Value(theT, aLin);
++    aX(1)             = aP.X();
++    aX(2)             = aP.Y();
++    theFunc.Values(aX, aF, aD);
++    return aD(1, theAcross);
++  };
++
++  const double aG0 = aSlope(theParam);
++  double       aT1 = theParam, aT2 = theParam, aG1 = aG0, aG2 = aG0;
++  for (double aReach = 1.e-3; aReach < 0.1 && aG1 * aG2 > 0.; aReach *= 2.)
++  {
++    const double aTL = theParam - aReach * theRange, aTR = theParam + aReach * theRange;
++    const double aGL = aSlope(aTL), aGR = aSlope(aTR);
++    if (aGL * aG0 <= 0.)
++    {
++      aT1 = aTL;
++      aG1 = aGL;
++    }
++    else if (aGR * aG0 <= 0.)
++    {
++      aT2 = aTR;
++      aG2 = aGR;
++    }
++  }
++  if (aG1 * aG2 > 0.)
++  {
++    return false;
++  }
++
++  // Secant steps, every third one a bisection
++  const double aTiny = 1.e-15 * std::max(1., std::abs(theParam));
++  for (int i = 0; i < 60 && aT2 - aT1 > aTiny && aG1 != 0. && aG2 != 0.; ++i)
++  {
++    const double aT =
++      (i % 3 != 2) ? aT1 - aG1 * (aT2 - aT1) / (aG2 - aG1) : 0.5 * (aT1 + aT2);
++    const double aG = aSlope(aT);
++    if ((aG > 0.) == (aG2 > 0.) && aG != 0.)
++    {
++      aT2 = aT;
++      aG2 = aG;
++    }
++    else
++    {
++      aT1 = aT;
++      aG1 = aG;
++    }
++  }
++  theParam = (aG2 == 0. || std::abs(aG2) < std::abs(aG1)) ? aT2 : aT1;
++  return theParam >= theArc->FirstParameter() && theParam <= theArc->LastParameter();
++}
++
++//=======================================================================
++// function : EndOnSegments
++// purpose  : A walked line may run into an isoline on the boundary of the
++//          parametric surface that belongs to the intersection as well. All
++//          derivatives of the function are 0 where the two cross: the steps of
++//          the walking get ever shorter, and it stops beside the isoline, or
++//          turns and goes on along it. Such an end is put into the crossing.
++//=======================================================================
++static void EndOnSegments(const occ::handle<IntSurf_LineOn2S>&  theLine,
++                          const IntPatch_TheSOnBounds&          theBounds,
++                          IntPatch_TheSurfFunction&             theFunc,
++                          const IntSurf_Quadric&                theQuad,
++                          const occ::handle<Adaptor3d_Surface>& thePSurf,
++                          const bool                            isPSurfFirst,
++                          const bool                            isFreeStart,
++                          const bool                            isFreeEnd)
++{
++  // Share of the surface's range over which an end counts as beside the isoline, and over
++  // which the points of the walking are left out
++  const double aNear = 1.e-4, aClear = 1.e-3;
++
++  const double aRanges[2] = {thePSurf->LastUParameter() - thePSurf->FirstUParameter(),
++                             thePSurf->LastVParameter() - thePSurf->FirstVParameter()};
++  const auto   aPoint2d   = [&](const int theIndex) {
++    double aU, aV;
++    if (isPSurfFirst)
++    {
++      theLine->Value(theIndex).ParametersOnS1(aU, aV);
++    }
++    else
++    {
++      theLine->Value(theIndex).ParametersOnS2(aU, aV);
++    }
++    return gp_Pnt2d(aU, aV);
++  };
++
++  for (int anEnd = 0; anEnd < 2; ++anEnd)
++  {
++    const bool isStart = (anEnd == 0);
++    if (isStart ? !isFreeStart : !isFreeEnd)
++    {
++      continue;
++    }
++    for (int i = 1; i <= theBounds.NbSegments() && theLine->NbPoints() > 2; ++i)
++    {
++      const occ::handle<Adaptor2d_Curve2d>& anArc = theBounds.Segment(i).Curve();
++      if (anArc->GetType() != GeomAbs_Line)
++      {
++        continue;
++      }
++      const gp_Lin2d aLin    = anArc->Line();
++      const int      aAcross = std::abs(aLin.Direction().X()) < 0.5 ? 1 : 2;
++      const double   aRange  = aRanges[aAcross - 1];
++      if (aLin.Distance(aPoint2d(isStart ? 1 : theLine->NbPoints())) > aNear * aRange)
++      {
++        continue;
++      }
++
++      // The last point that is clear of the isoline
++      const int aNbPnts = theLine->NbPoints();
++      int       aNbOut  = 0;
++      while (aNbOut < aNbPnts - 1
++             && aLin.Distance(aPoint2d(isStart ? 1 + aNbOut : aNbPnts - aNbOut)) < aClear * aRange)
++      {
++        ++aNbOut;
++      }
++      const gp_Pnt2d aClearPnt = aPoint2d(isStart ? 1 + aNbOut : aNbPnts - aNbOut);
++      double         aParam    = ElCLib::Parameter(aLin, aClearPnt);
++      if (aLin.Distance(aClearPnt) < aClear * aRange
++          || !CrossingOnIsoline(theFunc, anArc, aAcross, aRanges[2 - aAcross], aParam))
++      {
++        continue;
++      }
++
++      const gp_Pnt2d  aP2d = ElCLib::Value(aParam, aLin);
++      const gp_Pnt    aPnt = thePSurf->Value(aP2d.X(), aP2d.Y());
++      double          aUQ, aVQ;
++      IntSurf_PntOn2S aCrossing;
++      theQuad.Parameters(aPnt, aUQ, aVQ);
++      if (isPSurfFirst)
++      {
++        aCrossing.SetValue(aPnt, aP2d.X(), aP2d.Y(), aUQ, aVQ);
++      }
++      else
++      {
++        aCrossing.SetValue(aPnt, aUQ, aVQ, aP2d.X(), aP2d.Y());
++      }
++      for (int j = 0; j < aNbOut; ++j)
++      {
++        theLine->RemovePoint(isStart ? 1 : theLine->NbPoints());
++      }
++      if (isStart)
++      {
++        theLine->InsertBefore(1, aCrossing);
++      }
++      else
++      {
++        theLine->Add(aCrossing);
++      }
++      break;
++    }
++  }
++}
++
+ //=======================================================================
+ // function : IsCoincide
+ // purpose  : Check, if theLine is coincided with theArc (in 2d-space).
+@@ -3866,6 +4061,32 @@ bool IsCoincide(IntPatch_TheSurfFunction&              theFunc,
  
      const double aUl = aPmin.X(), aVl = aPmin.Y();
  
