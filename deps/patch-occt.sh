@@ -17,7 +17,9 @@ test -f "$SRC/CMakeLists.txt" || { echo "no OCCT sources in $SRC -- run deps/fet
 shopt -s nullglob
 list=("$PATCHES"/*.patch)
 [ "${#list[@]}" -gt 0 ] || { echo "no patches in $PATCHES" >&2; exit 1; }
-want="$(cat "${list[@]}" | shasum -a 256 | cut -d' ' -f1)"
+# The manylinux container and Git Bash have sha256sum but no shasum; on macOS it can be the other way round
+if command -v sha256sum > /dev/null; then sha=(sha256sum); else sha=(shasum -a 256); fi
+want="$(cat "${list[@]}" | "${sha[@]}" | cut -d' ' -f1)"
 
 if [ -f "$STAMP" ]; then
     have="$(cat "$STAMP")"

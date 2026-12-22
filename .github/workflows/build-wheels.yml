@@ -76,8 +76,9 @@ jobs:
           ml = "deps/occt-manylinux\ndeps/freetype-ml\ndeps/freeimage-ml\ndeps/rapidjson\n"
           wasm = "deps/occt-wasm\ndeps/freetype-wasm\ndeps/freeimage-wasm\ndeps/rapidjson\n"
           # what each platform's deps are built from: the deps-cache key hashes these and nothing else, so a change for
-          # one platform no longer rebuilds OCCT on the others
-          fetch = "deps/fetch-*.sh"
+          # one platform no longer rebuilds OCCT on the others. The OCCT patches are part of it: without them a changed
+          # patch would be tested against the OCCT of an earlier run
+          fetch = "deps/fetch-*.sh\ndeps/patch-occt.sh\ndeps/occt-patches/*.patch"
           keys_macos = "\n".join([fetch, "deps/build-freetype-macos.sh", "deps/build-freeimage-macos.sh",
                                   "deps/build-occt-macos.sh", "deps/occt-unexported-symbols.txt",
                                   "deps/freeimage-exported-symbols.txt"])
@@ -273,11 +274,14 @@ jobs:
         if: matrix.platform != 'pyemscripten-wasm32'
         run: make test PY_VERSION=3.12
 
-      # The third-party suites of nanocct-tests (OCCT's GTests in Python, build123d's main, unchanged) against the wheel
+      # The third-party suites of nanocct-tests (OCCT's GTests in Python, build123d's main) against the wheel
       # just built: it goes into their wheels/ (else PyPI's release would be tested). nanocct-tests at the head of its
       # main, the log names the commit; the packages it installs from PyPI are listed by its `make env`. Before the
       # wheel cache, like the tests above. On PyEmscripten, tools/run_wasm_nanocct_tests.py runs both suites inside the
       # Pyodide venv created by `make PLATFORM=wasm test`. BUILD123D_MODE is the run's `tests` input.
+      # build123d's main expects the defects of an unpatched OCCT (strict xfails), so .github/patches/ adapts it to
+      # nanocct's OCCT patches: `make tests` in its three steps, with the patch after the checkout that `make env` makes.
+      # On PyEmscripten build123d's main still runs unchanged.
       - name: make tests (nanocct-tests)
         env:
           BUILD123D_MODE: ${{ inputs.tests }}
@@ -290,7 +294,10 @@ jobs:
           else
             mkdir -p "$third/nanocct-tests/wheels"
             cp dist/nanocct-*.whl "$third/nanocct-tests/wheels/"
-            make -C "$third/nanocct-tests" tests BUILD123D_MODE="$BUILD123D_MODE"
+            make -C "$third/nanocct-tests" env
+            git -C "$third/nanocct-tests/sources/build123d" apply --whitespace=nowarn \
+              "$PWD/.github/patches/build123d-patched-occt.patch"
+            make -C "$third/nanocct-tests" build123d-tests occt-tests BUILD123D_MODE="$BUILD123D_MODE"
           fi
 
       # No compact unwind entry of the x86_64 wheel may read a function's frame size from the wrong bytes: a C++ exception

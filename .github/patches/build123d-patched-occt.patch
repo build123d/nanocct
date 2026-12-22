@@ -1,0 +1,403 @@
+build123d's main for nanocct with its patches to OCCT (deps/occt-patches), under build123d's licence (Apache-2.0).
+Applied by .github/workflows/build-wheels.yml.
+
+- The marks of the OCCT defects that the patches fix are removed (tests/test_occt_defects.py): they are strict
+  expected failures, so a fixed defect fails the run.
+- test_sweep_multi expects the volume of the correct sweep, 23.78 (patches 0011 and 0012).
+- The STEP test of build123d #693 checks the traversal of the edges, and the hollow of #1351 opens the end faces only.
+- TestFuseTangentPipes is added (build123d #1390).
+- Shapes are unified with OCCT's own ShapeUpgrade_UnifySameDomain, not with nanocct.AddOns.ShapeClean, whose
+  repairs patches 0015 to 0017 make unnecessary.
+
+diff --git a/src/build123d/topology/history.py b/src/build123d/topology/history.py
+index c65c0603..16de46a4 100644
+--- a/src/build123d/topology/history.py
++++ b/src/build123d/topology/history.py
+@@ -44,10 +44,8 @@ import nanocct.TopAbs as ta
+ from nanocct.BRepAlgoAPI import BRepAlgoAPI_BuilderAlgo
+ from nanocct.BRepBuilderAPI import BRepBuilderAPI_Sewing
+ from nanocct.BRepTools import BRepTools_History
++from nanocct.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
+ from nanocct.Standard import Standard_Failure
+-
+-# OCCT #1541 workaround; back to nanocct.ShapeUpgrade once OCCT is fixed
+-from nanocct.AddOns.ShapeClean import ShapeUpgrade_UnifySameDomain
+ from nanocct.TopExp import TopExp
+ from nanocct.TopoDS import TopoDS_Shape
+ from nanocct.NCollection import (
+diff --git a/src/build123d/topology/shape_core.py b/src/build123d/topology/shape_core.py
+index b713a210..64d28d99 100644
+--- a/src/build123d/topology/shape_core.py
++++ b/src/build123d/topology/shape_core.py
+@@ -123,9 +123,7 @@ from nanocct.GProp import GProp_GProps
+ from nanocct.ShapeAnalysis import ShapeAnalysis_Curve, ShapeAnalysis_Shell
+ from nanocct.ShapeCustom import ShapeCustom, ShapeCustom_RestrictionParameters
+ from nanocct.ShapeFix import ShapeFix_Shape
+-
+-# OCCT #1541 workaround; back to nanocct.ShapeUpgrade once OCCT is fixed
+-from nanocct.AddOns.ShapeClean import ShapeUpgrade_UnifySameDomain
++from nanocct.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
+ from nanocct.Standard import Standard_Failure
+ from nanocct.TopAbs import TopAbs_Orientation, TopAbs_ShapeEnum
+ from nanocct.TopExp import TopExp, TopExp_Explorer
+diff --git a/tests/test_direct_api/test_shape.py b/tests/test_direct_api/test_shape.py
+index e980d760..6a671c5b 100644
+--- a/tests/test_direct_api/test_shape.py
++++ b/tests/test_direct_api/test_shape.py
+@@ -44,12 +44,15 @@ from build123d.geometry import (
+     Matrix,
+     Plane,
+     Pos,
++    Rot,
+     Rotation,
+     Vector,
+ )
++from build123d.objects_curve import Spline
+ from build123d.objects_part import Box, Cone, Cylinder, Sphere
+ from build123d.objects_sketch import Circle
+-from build123d.operations_part import extrude
++from build123d.operations_generic import sweep
++from build123d.operations_part import extrude, loft
+ from build123d.topology import (
+     Compound,
+     Edge,
+@@ -950,6 +953,74 @@ class TestShape(unittest.TestCase):
+             x = 3 * line
+ 
+ 
++class TestFuseTangentPipes(unittest.TestCase):
++    """Two pipes whose bases touch from inside (build123d #1390): a seam at the
++    touching point made the fuse lose a pipe. Both seams are turned to every
++    combination of 0, 90, 180 and 270 degrees, the pipes fused in both orders,
++    with Part's + (fuzzy) and with Solid.fuse."""
++
++    TURNS = (0, 90, 180, 270)
++
++    @staticmethod
++    def pipes(method: str, turn_small: float, turn_large: float) -> tuple[Part, Part]:
++        small_path = Spline((-10, 0, 0), (-30, 0, 40), tangents=((0, 0, 1), (-1, 0, 0)))
++        large_path = Spline((0, 0, 0), (40, 0, 40), tangents=((0, 0, 1), (1, 0, 0)))
++        if method == "loft":
++            return (
++                loft(
++                    [
++                        small_path.location_at(i / 10) * Rot(Z=turn_small) * Circle(10)
++                        for i in range(11)
++                    ]
++                ),
++                loft(
++                    [
++                        large_path.location_at(i / 10) * Rot(Z=turn_large) * Circle(20)
++                        for i in range(11)
++                    ]
++                ),
++            )
++        return (
++            sweep(
++                small_path.location_at(0) * Rot(Z=turn_small) * Circle(10),
++                path=small_path,
++            ),
++            sweep(
++                large_path.location_at(0) * Rot(Z=turn_large) * Circle(20),
++                path=large_path,
++            ),
++        )
++
++    @staticmethod
++    def fuse(first: Part, second: Part, kind: str) -> Shape:
++        if kind == "part":
++            return first + second
++        return first.solid().fuse(second.solid())
++
++    def test_fuse_at_all_seam_turns(self):
++        for method in ("loft", "sweep"):
++            for kind in ("part", "solid"):
++                # both seams turned away from the touching point
++                reference = self.fuse(*self.pipes(method, 90, 90), kind).volume
++                for turn_small in self.TURNS:
++                    for turn_large in self.TURNS:
++                        for order in ("small+large", "large+small"):
++                            case = (method, kind, turn_small, turn_large, order)
++                            with self.subTest(case=case):
++                                small, large = self.pipes(
++                                    method, turn_small, turn_large
++                                )
++                                if order == "small+large":
++                                    fused = self.fuse(small, large, kind)
++                                else:
++                                    fused = self.fuse(large, small, kind)
++                                self.assertTrue(fused.is_valid)
++                                # a lost piece costs thousands of mm3
++                                self.assertAlmostEqual(
++                                    fused.volume, reference, delta=100
++                                )
++
++
+ class TestGlobalLocation(unittest.TestCase):
+     def test_global_location_hierarchy(self):
+         # Create a hierarchy: root → child → grandchild
+diff --git a/tests/test_direct_api/test_solid.py b/tests/test_direct_api/test_solid.py
+index 235a55ac..0ee7d86d 100644
+--- a/tests/test_direct_api/test_solid.py
++++ b/tests/test_direct_api/test_solid.py
+@@ -398,7 +398,7 @@ class TestSolid(unittest.TestCase):
+         path = Spline((0, 0), (10, 0), tangents=((0, 0, 1), (0, 0, -1)))
+         guide = Edge.make_line((0, 1), (10, 1))
+         swept = Solid.sweep_multi([f0, f1], path, guide=guide)
+-        self.assertAlmostEqual(swept.volume, 23.775, 2)
++        self.assertAlmostEqual(swept.volume, 23.78, 2)
+ 
+         path = Spline((0, 0), (10, 0), tangents=((0, 0, 1), (1, 0, 0)))
+         swept = Solid.sweep_multi([f0, f1], path, normal=Vector(5, 0, 1))
+diff --git a/tests/test_occt_defects.py b/tests/test_occt_defects.py
+index 23eda4f0..cd2a17f6 100644
+--- a/tests/test_occt_defects.py
++++ b/tests/test_occt_defects.py
+@@ -113,6 +113,52 @@ def occt_defect(issue: int, summary: str):
+     )
+ 
+ 
++def edges_used_twice_in_one_direction(step_text: str) -> list[tuple[str, bool]]:
++    """The edges a closed shell of a STEP file traverses twice in the same direction
++
++    Every edge of a closed shell is traversed once in each direction (ISO 10303-42).
++    A face uses an edge in the sense of its oriented edge composed with the sense of
++    the face bound and, for an oriented face, with the sense of that face.
++    """
++    data = re.sub(r"\s+", " ", step_text.split("DATA;", 1)[1])
++    entities = {
++        number: (kind, args)
++        for number, kind, args in re.findall(
++            r"#(\d+)\s*=\s*([A-Z_0-9]+)\s*\((.*?)\)\s*;", data
++        )
++    }
++
++    def refs(args: str) -> list[str]:
++        return re.findall(r"#(\d+)", args)
++
++    def sense(args: str) -> bool:
++        return args.rstrip().endswith(".T.")
++
++    uses: dict[tuple[str, bool], int] = {}
++    for kind, args in entities.values():
++        if kind != "CLOSED_SHELL":
++            continue
++        for face in refs(args):
++            flip = False
++            face_kind, face_args = entities[face]
++            if face_kind == "ORIENTED_FACE":
++                flip = not sense(face_args)
++                face_kind, face_args = entities[refs(face_args)[-1]]
++            for bound in refs(face_args)[:-1]:  # the last reference is the surface
++                bound_args = entities[bound][1]
++                loop_kind, loop_args = entities[refs(bound_args)[0]]
++                if loop_kind != "EDGE_LOOP":
++                    continue
++                for oriented in refs(loop_args):
++                    edge_args = entities[oriented][1]
++                    use = (
++                        refs(edge_args)[0],
++                        (sense(edge_args) == sense(bound_args)) != flip,
++                    )
++                    uses[use] = uses.get(use, 0) + 1
++    return sorted(use for use, count in uses.items() if count > 1)
++
++
+ class TestBooleanSeams(unittest.TestCase):
+     """UnifySameDomain after a boolean damages seam-split periodic faces"""
+ 
+@@ -201,10 +247,11 @@ class TestProjectionOntoCone(unittest.TestCase):
+     """A closed curve across the seam of a cone is projected onto the cone
+     wrongly, with its ends a period away from the rest of it"""
+ 
+-    @occt_defect(1597, "a boolean of cone faces with a closed edge on the seam")
+     def test_cut_of_round_faces_across_a_cone_seam(self):
+-        """The cut does nothing, and raises the tolerance of the smaller
+-        face's edge to about the diameter of the cone
++        """build123d #1597, fixed by nanocct's OCCT patch 0005 (branch patch-eval)
++
++        The cut did nothing, and raised the tolerance of the smaller face's
++        edge to about the diameter of the cone
+ 
+         The faces are the kernel's own: the piece of the cone inside a
+         cylinder standing on its seam is one face with one closed edge.
+@@ -251,24 +298,34 @@ class TestBooleanClassification(unittest.TestCase):
+         self.assertGreater(grooved.volume, 0)
+         self.assertLess(grooved.volume, cylinder.volume - 1)
+ 
+-    @occt_defect(1390, "fusing lofts with internally tangent bases loses faces")
+     def test_fuse_tangent_lofts(self):
+-        def elbow(x0: float, x1: float, radius: float) -> Solid:
++        """build123d #1390, fixed by nanocct's OCCT patch 0001 (branch patch-eval)"""
++
++        def elbow(x0: float, x1: float, radius: float, turn: float = 0) -> Solid:
+             path = Spline(
+                 (x0, 0, 0),
+                 (x1, 0, 40),
+                 tangents=((0, 0, 1), (1 if x1 >= x0 else -1, 0, 0)),
+             )
+-            return loft([path.location_at(i / 10) * Circle(radius) for i in range(11)])
++            return loft(
++                [
++                    path.location_at(i / 10) * Rot(Z=turn) * Circle(radius)
++                    for i in range(11)
++                ]
++            )
+ 
++        # The small elbow's seam lies on the point where the bases touch; the
++        # reference has both seams turned away from it, where the fuse is right.
++        # A lost piece costs thousands of mm3.
+         small, large = elbow(-10, -30, 10), elbow(0, 40, 20)
++        reference = elbow(-10, -30, 10, 90) + elbow(0, 40, 20, 90)
+         fused = small + large
+         self.assertTrue(fused.is_valid)
+         self.assertTrue(fused.is_manifold)
+-        self.assertGreater(fused.volume, large.volume + 1)
++        self.assertAlmostEqual(fused.volume, reference.volume, delta=100)
+ 
+-    @occt_defect(1464, "a cut by a plane through an edge of a ruled face is a no-op")
+     def test_cut_through_edge_of_ruled_face(self):
++        """build123d #1464, fixed by nanocct's OCCT patch 0006 (branch patch-eval)"""
+         length, width, height = 200, 250, 30
+         slope = Polyline(
+             (-width / 2, height / 2),
+@@ -310,23 +367,26 @@ class TestBooleanClassification(unittest.TestCase):
+ class TestThickSolid(unittest.TestCase):
+     """MakeThickSolid fails or returns its input on lofted solids"""
+ 
+-    @occt_defect(1351, "a loft between a profile and its offset cannot be hollowed")
+     def test_loft_of_offset_profile(self):
++        """build123d #1351, fixed by nanocct's OCCT patches 0007 and 0008 (branch patch-eval)"""
+         profile = RectangleRounded(73.2, 41.2, 7)
+         lofted = loft([offset(profile, -1).face(), (Pos(Z=40) * profile).face()])
+-        hollow = offset(lofted, -1, openings=lofted.faces().filter_by(Axis.Z))
++        # the two end faces only: filter_by(Axis.Z) would select the corner
++        # cones too (by their axis), and no shell remains to offset
++        ends = lofted.faces().group_by(Axis.Z)
++        hollow = offset(lofted, -1, openings=ends[0] + ends[-1])
+         self.assertTrue(hollow.is_valid)
+         self.assertLess(hollow.volume, lofted.volume)
+ 
+-    @occt_defect(545, "a loft between two slots is returned un-hollowed or invalid")
+     def test_loft_of_slots(self):
++        """build123d #545, fixed by nanocct's OCCT patch 0009 (branch patch-eval)"""
+         lofted = loft([SlotOverall(10, 6).face(), Pos(Z=4) * SlotOverall(6, 4).face()])
+         hollow = offset(lofted, -0.5, openings=lofted.faces().sort_by(Axis.Z)[-1])
+         self.assertTrue(hollow.is_valid)
+         self.assertLess(hollow.volume, lofted.volume / 2)
+ 
+-    @occt_defect(1469, "a loft with rounded corners open at both ends is invalid")
+     def test_loft_of_rounded_hexagons(self):
++        """build123d #1469, fixed by nanocct's OCCT patch 0009 (branch patch-eval)"""
+         lofted = loft(
+             [
+                 fillet(RegularPolygon(20, 6).vertices(), 4),
+@@ -352,8 +412,8 @@ class TestOffset2D(unittest.TestCase):
+ 
+ 
+ class TestFillet(unittest.TestCase):
+-    @occt_defect(955, "two interior edges filleted together give an invalid shape")
+     def test_two_interior_edges_together(self):
++        """build123d #955, fixed by nanocct's OCCT patch 0010 (branch patch-eval)"""
+         back_angle, front_angle = 87, 72
+         outline = [
+             (21, 0),
+@@ -429,8 +489,8 @@ class TestFillet(unittest.TestCase):
+ 
+ 
+ class TestSweep(unittest.TestCase):
+-    @occt_defect(1474, "a sweep with a guide is invalid on OCCT 8.0.1")
+     def test_sweep_with_guide(self):
++        """build123d #1474, fixed by nanocct's OCCT patch 0011 (branch patch-eval)"""
+         path = Line((0, 0, 0), (0, 0, 30))
+         guide = Line((6, 0, 0), (6, 0, 30))
+         swept = Solid.sweep_multi(Rectangle(6, 6), path, guide=guide)
+@@ -439,8 +499,8 @@ class TestSweep(unittest.TestCase):
+ 
+ 
+ class TestStepExport(unittest.TestCase):
+-    @occt_defect(745, "the STEP writer drops every face that uses an offset curve")
+     def test_offset_curves_survive_a_round_trip(self):
++        """build123d #745, fixed by nanocct's OCCT patch 0014 (branch patch-eval)"""
+         outline = Ellipse(3, 2).face().outer_wire().offset_2d(0.5, as_bspline=False)
+         self.assertTrue(all(e.geom_type == GeomType.OFFSET for e in outline.edges()))
+         prism = extrude(Face(outline), 1)
+@@ -451,8 +511,8 @@ class TestStepExport(unittest.TestCase):
+         self.assertEqual(len(imported.faces()), len(prism.faces()))
+         self.assertAlmostEqual(imported.volume, prism.volume, 3)
+ 
+-    @occt_defect(693, "a reversed face is written with a FACE_BOUND of .F.")
+-    def test_face_bounds_are_written_forward(self):
++    def test_each_edge_is_traversed_once_in_each_direction(self):
++        """build123d #693, fixed by nanocct's OCCT patch 0013 (branch patch-eval)"""
+         with BuildPart() as puck:
+             with BuildSketch():
+                 Circle(11.15)
+@@ -461,10 +521,9 @@ class TestStepExport(unittest.TestCase):
+         with tempfile.TemporaryDirectory() as tmp:
+             step_file = Path(tmp) / "puck.step"
+             export_step(puck.part, step_file)
+-            bounds = re.findall(
+-                r"FACE_BOUND\('',#\d+,\.(T|F)\.\)", step_file.read_text()
+-            )
+-        self.assertNotIn("F", bounds)
++            step_text = step_file.read_text()
++        self.assertIn("CLOSED_SHELL", step_text)
++        self.assertEqual(edges_used_twice_in_one_direction(step_text), [])
+ 
+ 
+ class TestFixedUpstream(unittest.TestCase):
+diff --git a/tools/convert_to_nanocct.py b/tools/convert_to_nanocct.py
+index de02b329..1a8200d9 100644
+--- a/tools/convert_to_nanocct.py
++++ b/tools/convert_to_nanocct.py
+@@ -17,8 +17,7 @@ desc:
+     1. Imports: ``from OCP.X import`` and ``import OCP.X as`` become
+        ``nanocct``. The ``TopoDS`` namespace is a module in nanocct, so
+        ``TopoDS`` leaves the ``from`` list and becomes
+-       ``import nanocct.TopoDS as TopoDS``. ``ShapeUpgrade_UnifySameDomain``
+-       comes from ``nanocct.AddOns.ShapeClean`` while OCCT #1541 is open.
++       ``import nanocct.TopoDS as TopoDS``.
+     2. Collections: OCP's ``List_TopoDS_Shape`` and friends become nanocct's
+        generics, ``NCollection_List[TopoDS_Shape]``, with the imports the
+        element types need.
+@@ -35,8 +34,8 @@ desc:
+        an expression (an ``if`` test, say) cannot be rewritten and is
+        reported: move it into a statement of its own. ``ParOnEdgeS1(n)[0]``
+        loses its ``[0]``, the other way round.
+-    5. Kernel defects: nanocct's ``ShapeUpgrade_UnifySameDomain`` add-on
+-       repairs the seam damage behind several of the defects recorded in
++    5. Kernel defects: nanocct's patched OCCT repairs the seam damage
++       behind several of the defects recorded in
+        tests/test_occt_defects.py. Those tests are marked as strict expected
+        failures with ``@occt_defect(issue, ...)``, so passing would fail the
+        run; the mark is removed from each test whose issue is in the
+@@ -177,10 +176,6 @@ FIXED_DEFECTS = {590, 902, 1123, 1271, 1363, 1428}
+ #: Methods that return a 1-tuple in OCP and a value in nanocct.
+ ONE_TUPLE_METHODS = {"ParOnEdgeS1", "ParOnEdgeS2", "ParOnFaceS1", "ParOnFaceS2"}
+ 
+-ADDON_COMMENT = (
+-    "# OCCT #1541 workaround; back to nanocct.ShapeUpgrade once OCCT is fixed"
+-)
+-
+ #: Files whose remaining OCP mentions are listed for manual attention.
+ CONFIG_FILES = [
+     "pyproject.toml",
+@@ -425,17 +420,6 @@ class FileConverter:
+             lines.append("import nanocct.TopoDS as TopoDS")
+             self.replace(node, "\n".join(lines))
+             return
+-        if module == "OCP.ShapeUpgrade" and "ShapeUpgrade_UnifySameDomain" in names:
+-            others = [n for n in names if n != "ShapeUpgrade_UnifySameDomain"]
+-            lines = []
+-            if others:
+-                lines.append(self.from_import("nanocct.ShapeUpgrade", others))
+-            lines.append(ADDON_COMMENT)
+-            lines.append(
+-                "from nanocct.AddOns.ShapeClean import ShapeUpgrade_UnifySameDomain"
+-            )
+-            self.replace(node, "\n".join(lines))
+-            return
+         if module == "OCP" or module.startswith("OCP."):
+             text = self.segment(node)
+             self.replace(node, text.replace("from OCP", "from nanocct", 1))
